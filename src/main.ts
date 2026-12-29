@@ -13,6 +13,8 @@ import { localDateString } from "./vault";
 interface SyncState {
 	/** ISO watermark: transcriptions updated after this get auto-imported. */
 	lastSyncAt: string;
+	/** Failed imports to retry while they remain in the newest-50 response. */
+	pendingImportIds: string[];
 	/** YYYY-MM-DD of the last digest auto-pull, to fire at most once a day. */
 	lastDigestAutoPullDate: string;
 }
@@ -24,6 +26,7 @@ interface PluginData {
 
 const DEFAULT_STATE: SyncState = {
 	lastSyncAt: "",
+	pendingImportIds: [],
 	lastDigestAutoPullDate: "",
 };
 
@@ -129,7 +132,7 @@ export default class SolScribePlugin extends Plugin {
 					);
 					if (result.summaryUnavailable) {
 						new Notice(
-							"SolScribe: no summary was available for this transcript — the note notes why.",
+							"SolScribe: no summary was available for this transcript.",
 							6000,
 						);
 					}
@@ -217,7 +220,8 @@ export default class SolScribePlugin extends Plugin {
 	}
 
 	private async syncNewTranscriptions(): Promise<void> {
-		const watermark = this.state.lastSyncAt;
+		const watermark = Date.parse(this.state.lastSyncAt);
+		const pending = new Set(this.state.pendingImportIds);
 		const startedAt = new Date().toISOString();
 		const list = await this.client.listRecentTranscriptions(50);
 
@@ -225,7 +229,11 @@ export default class SolScribePlugin extends Plugin {
 			if (t.status !== "completed") {
 				return false;
 			}
-			if (watermark !== "" && t.updated_at <= watermark) {
+			if (
+				!pending.has(t.id) &&
+				!Number.isNaN(watermark) &&
+				!(Date.parse(t.updated_at) > watermark)
+			) {
 				return false;
 			}
 			if (
@@ -238,19 +246,29 @@ export default class SolScribePlugin extends Plugin {
 			return true;
 		});
 
+		const listedIds = new Set(list.transcriptions.map((t) => t.id));
+		for (const id of pending) {
+			if (!listedIds.has(id)) pending.delete(id);
+		}
+
 		let imported = 0;
+		let failed = 0;
 		for (const transcription of fresh) {
 			try {
 				await this.importer.importTranscription(transcription);
+				pending.delete(transcription.id);
 				imported++;
-			} catch (err) {
-				console.error(
-					`SolScribe: auto-sync import of ${transcription.id} failed`,
-					err,
-				);
+			} catch {
+				// Errors can carry a note path, and so a transcript title. Keep them out of the log.
+				pending.add(transcription.id);
+				failed++;
 			}
 		}
+		if (failed > 0) {
+			console.error(`SolScribe: ${failed} auto-sync import(s) failed and will be retried`);
+		}
 
+		this.state.pendingImportIds = [...pending];
 		this.state.lastSyncAt = startedAt;
 		await this.savePluginData();
 		if (imported > 0) {

@@ -56,6 +56,46 @@ function stripExportFrontmatter(markdown: string): string {
 	return match !== null ? markdown.slice(match[0].length) : markdown;
 }
 
+const TRANSCRIPT_START = "%% solscribe-transcript:start %%";
+const TRANSCRIPT_END = "%% solscribe-transcript:end %%";
+
+/** Keep frontmatter outside the managed body, including for raw exports. */
+function splitFrontmatter(content: string): { front: string; body: string } {
+	const match = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(content);
+	const front = match?.[0] ?? "";
+	return { front, body: content.slice(front.length) };
+}
+
+function markedBody(body: string): string {
+	return `${TRANSCRIPT_START}\n${body}${body.endsWith("\n") ? "" : "\n"}${TRANSCRIPT_END}\n`;
+}
+
+/** Marker text inside an imported body would end the managed section early. */
+function withoutMarkers(body: string): string {
+	return [TRANSCRIPT_START, TRANSCRIPT_END].reduce(
+		(text, marker) => text.split(marker).join(marker.replace(/%/g, "").trim()),
+		body,
+	);
+}
+
+/**
+ * Replaces the managed section of an existing note, or appends one if the note
+ * has none. The last start marker counts: if someone deleted an end marker, an
+ * earlier start would pair with a later section and swallow the text between.
+ */
+function updateNote(current: string, body: string, keepExisting: boolean): string {
+	const start = current.lastIndexOf(TRANSCRIPT_START);
+	const inner = start + TRANSCRIPT_START.length;
+	const end = current.indexOf(TRANSCRIPT_END, inner);
+	if (start < splitFrontmatter(current).front.length || end === -1) {
+		return current + (current.endsWith("\n") ? "\n" : "\n\n") + markedBody(body);
+	}
+	if (keepExisting && current.slice(inner, end).trim() !== "") {
+		return current;
+	}
+	return current.slice(0, start) + markedBody(body).trimEnd() + current.slice(end + TRANSCRIPT_END.length);
+}
+
 /**
  * Renders a summary note: frontmatter (carrying source_id for idempotency and
  * digest linking) then the LLM report — summary, key points, decisions,
@@ -154,9 +194,13 @@ export class TranscriptImporter {
 		const { content, summaryUnavailable } =
 			await this.buildContent(transcription);
 
+		const { front, body: rawBody } = splitFrontmatter(content);
+		const body = withoutMarkers(rawBody);
 		const existing = findNoteBySourceId(this.app, transcription.id);
 		if (existing !== null) {
-			await this.app.vault.modify(existing, content);
+			await this.app.vault.process(existing, (current) =>
+				updateNote(current, body, summaryUnavailable),
+			);
 			return { file: existing, created: false, summaryUnavailable };
 		}
 
@@ -174,7 +218,7 @@ export class TranscriptImporter {
 			path = `${dir}${base.slice(0, 120 - suffix.length).trimEnd()}${suffix}.md`;
 		}
 
-		const file = await this.app.vault.create(path, content);
+		const file = await this.app.vault.create(path, front + markedBody(body));
 		return { file, created: true, summaryUnavailable };
 	}
 }

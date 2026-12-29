@@ -25,7 +25,9 @@ Everything else has sensible defaults: transcript folder, digest folder, minimum
 
 ## Commands
 
-**Import transcript** — pick from your 50 most recent completed transcriptions and write one as a note. By default the note holds the LLM **summary** — a 2-3 sentence overview plus key points, decisions and follow-ups — not the raw transcript. Switch this with the **Note content** setting: Summary (default), Full transcript, or both (summary first, transcript under a heading). Imports are idempotent: each note carries the transcription id in its `source_id` frontmatter, so re-importing — including after switching content mode — updates that note in place even if you renamed or moved it. Nothing ever duplicates.
+**Import transcript** — pick from your 50 most recent completed transcriptions and write one as a note. By default the note holds the LLM **summary** — a 2-3 sentence overview plus key points, decisions and follow-ups — not the raw transcript. Switch this with the **Note content** setting: Summary (default), Full transcript, or both (summary first, transcript under a heading). Imports are idempotent: each note carries the transcription id in its `source_id` frontmatter, so re-importing — including after switching content mode — updates that note in place even if you renamed or moved it.
+
+New notes keep YAML frontmatter first and place the imported body between `%% solscribe-transcript:start %%` and `%% solscribe-transcript:end %%`. Re-import replaces only the text between these markers, preserving text above and below and all existing frontmatter, including the plugin’s own keys. Notes without a complete pair of markers, such as those from 0.2.0 or earlier, keep their full original text: the first re-import appends one marked section; later imports replace that section. If the server has no analysis, a marked section that already has content is kept and the import still reports that the summary is unavailable.
 
 The summary comes from the server's report endpoint, which generates it on first request (a few seconds per transcript). Silent or flagged captures often have no meaningful summary; those notes say so instead of leaving a blank.
 
@@ -37,7 +39,7 @@ With **Append to daily note** enabled, the digest lands in that day's daily note
 
 **Auto-pull daily digest** — once per day, after the hour you choose, the plugin pulls yesterday's digest. Yesterday, because that's a complete day — the same window the server's scheduled digest webhook uses.
 
-**Auto-sync new transcriptions** — polls on your chosen interval and imports transcriptions completed since the last sync. Enabling it starts from now; it won't backfill your history. Optionally skip quality-flagged transcriptions entirely.
+**Auto-sync new transcriptions** — polls on your chosen interval and imports transcriptions completed since the last sync. Enabling it starts from now; it won't backfill your history. Optionally skip quality-flagged transcriptions entirely. Timestamp comparisons account for timezone offsets. Failed imports are saved for retry even after the sync watermark advances or the plugin reloads. They retry once per configured sync interval without a retry limit while the server’s newest-50 list still contains them, and are forgotten when they succeed or leave that list.
 
 ## Filters
 
