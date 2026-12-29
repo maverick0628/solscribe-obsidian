@@ -214,8 +214,8 @@ export class TranscriptImporter {
 			return indexed;
 		}
 		const file = this.app.vault.getAbstractFileByPath(created.path);
-		if (file instanceof TFile && this.app.metadataCache.getFileCache(file) === null) {
-			return file;
+		if (file === created && this.app.metadataCache.getFileCache(created) === null) {
+			return created;
 		}
 		this.unindexed.delete(id);
 		return null;

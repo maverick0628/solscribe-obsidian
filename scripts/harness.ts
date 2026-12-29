@@ -140,7 +140,7 @@ async function checkSyncRetries(): Promise<void> {
 			await autoSync(plugin);
 			if (attempts !== interval + 1) fail("failed imports must not retry before the interval");
 			if (interval === 0) {
-				if (Date.parse(plugin.state.lastSyncAt) <= Date.parse(item.updated_at)) fail("retry test must advance watermark past failed item");
+				if (Date.parse(plugin.state.lastSyncAt) <= Date.parse(item.updated_at)) fail("retry test must sync after the failed item's update time");
 				const saved: unknown = JSON.parse(JSON.stringify(await plugin.loadData()));
 				plugin = syntheticPlugin(app);
 				await plugin.saveData(saved);
@@ -317,7 +317,9 @@ async function checkSimultaneousImports(): Promise<void> {
 	const first = results[0];
 	if (first === undefined) fail("missing import result");
 	app.vault.files.delete(first.file.path);
-	if (!(await importer.importTranscription(item)).created) fail("a deleted note must be created again");
+	const third = { ...syntheticTranscript("third"), title: item.title };
+	if ((await importer.importTranscription(third)).file.path !== first.file.path) fail("the freed name must be used again");
+	if (!(await importer.importTranscription(item)).created) fail("a deleted note must be created again, not written over the one that took its name");
 	indexing = false;
 	if ((await importer.importTranscription(item)).created) fail("an indexed note must be updated in place");
 	plugin.client.exportMarkdown = async () => { throw new Error("Synthetic import failure"); };
@@ -329,8 +331,10 @@ async function checkSimultaneousImports(): Promise<void> {
 	pass("simultaneous imports and late indexing never create a second note");
 }
 
-async function checkSyncClock(): Promise<void> {
+async function checkSyncStart(): Promise<void> {
 	const at = (minute: number): string => `2026-12-19T17:${String(minute).padStart(2, "0")}:00.000Z`;
+	const item = (id: string, minute: number, status = "completed"): TranscriptionSummary =>
+		({ ...syntheticTranscript(id), status, updated_at: at(minute) });
 	const app = new App();
 	let plugin = syntheticPlugin(app);
 	let listed: TranscriptionSummary[] = [];
@@ -340,7 +344,10 @@ async function checkSyncClock(): Promise<void> {
 		});
 	};
 	configure();
-	const has = (id: string): boolean => [...app.vault.files.values()].some((c) => c.includes(`source_id: ${id}`));
+	const expect = (ids: string, message: string): void => {
+		const found = [...app.vault.files.values()].map((c) => /source_id: (.*)/.exec(c)?.[1]).sort().join();
+		if (found !== ids) fail(`${message} (found: ${found})`);
+	};
 	const realNow = Date.now;
 	// This computer runs two hours ahead of the server.
 	let local = Date.parse("2026-12-19T19:00:00.000Z");
@@ -351,34 +358,84 @@ async function checkSyncClock(): Promise<void> {
 		plugin.state.lastSyncAt = new Date(local).toISOString();
 	};
 	try {
-		plugin.state.lastSyncAt = new Date(local).toISOString();
+		listed = [item("old", 5)];
+		plugin.resetSync();
 		await tick();
-		listed = [{ ...syntheticTranscript("first"), updated_at: at(10) }];
+		expect("", "enabling auto-sync must not import history");
+		listed = [item("running", 30, "processing"), item("a", 20), ...listed];
 		await tick();
-		if (!has("first")) fail("the first transcript on an empty server must import when the local clock is ahead");
-		listed = [
-			{ ...syntheticTranscript("running"), status: "processing", updated_at: at(30) },
-			{ ...syntheticTranscript("second"), updated_at: at(20) }, ...listed,
-		];
-		await tick();
-		if (!has("second") || has("running")) fail("a finished transcript must import when the local clock is ahead");
+		expect("a", "a finished transcript must import when the local clock is ahead");
 		const saved: unknown = JSON.parse(JSON.stringify(await plugin.loadData()));
 		plugin = syntheticPlugin(app);
 		await plugin.saveData(saved);
 		await plugin.loadPluginData();
 		configure();
-		listed = [{ ...syntheticTranscript("running"), updated_at: at(25) }, ...listed.slice(1)];
+		listed = [item("running", 25), ...listed.slice(1)];
 		await tick();
-		if (!has("running")) fail("an unfinished transcript must not advance the watermark");
+		expect("a,running", "an unfinished transcript must not advance the watermark");
 		// The computer's clock is corrected backwards.
 		local = Date.parse("2026-12-19T17:40:00.000Z");
-		listed = [{ ...syntheticTranscript("corrected"), updated_at: at(41) }, ...listed];
+		listed = [item("b", 41), ...listed];
 		await autoSync(plugin);
-		if (!has("corrected")) fail("a clock set back must not pause auto-sync");
+		expect("a,b,running", "a clock set back must not pause auto-sync");
+		const all = listed;
+		listed = [];
+		await tick();
+		listed = all;
+		await tick();
+		expect("a,b,running", "one empty reply must not import history");
+		listed = [item("while-off", 45), ...all];
+		plugin.resetSync();
+		await tick();
+		expect("a,b,running", "enabling auto-sync again must start from now");
+		listed = [item("c", 46), ...listed];
+		await tick();
+		expect("a,b,c,running", "auto-sync must go on after a restart from now");
+		// A sync that is still running when the server changes.
+		plugin.client.listRecentTranscriptions = async () => {
+			plugin.resetSync();
+			return { transcriptions: listed, total: listed.length, page: 1, limit: 50, total_pages: 1 };
+		};
+		await tick();
+		if (plugin.state.syncedUpTo !== "") fail("a running sync must not write progress for the new server");
+
+		listed = [];
+		plugin.resetSync();
+		configure();
+		await tick();
+		listed = [item("first", 10)];
+		await tick();
+		expect("a,b,c,first,running", "the first transcript on an empty server must import");
+		plugin.resetSync();
+		listed = [item("begun", 50, "processing")];
+		await tick();
+		listed = [item("begun", 51)];
+		await tick();
+		expect("a,b,begun,c,first,running", "a transcript in progress at the start must import when it is done");
 	} finally {
 		Date.now = realNow;
 	}
-	pass("auto-sync compares server times with server times, whatever the local clock says");
+	pass("auto-sync starts from now and follows server time, whatever the local clock says");
+}
+
+async function checkQuietLogs(): Promise<void> {
+	const plugin = syntheticPlugin();
+	const logged: string[] = [];
+	const realError = console.error;
+	console.error = (...parts: unknown[]) => void logged.push(parts.map(String).join(" "));
+	try {
+		const failing = async (): Promise<never> => { throw new Error("open '/vault/Private title.md'"); };
+		plugin.client.listRecentTranscriptions = failing;
+		plugin.client.getDigest = failing;
+		await autoSync(plugin);
+		const hidden = plugin as unknown as { pullDigest(day: Date): Promise<void>; pickAndImportTranscript(): Promise<void> };
+		await hidden.pullDigest(new Date());
+		await hidden.pickAndImportTranscript();
+	} finally {
+		console.error = realError;
+	}
+	if (logged.length !== 3 || logged.some((line) => line.includes("Private"))) fail("logs must name the failed step and nothing else");
+	pass("error logs never carry a note path or title");
 }
 
 async function main(): Promise<void> {
@@ -392,7 +449,8 @@ async function main(): Promise<void> {
 	await checkMarkerTextInBody();
 	await checkSyncState();
 	await checkSimultaneousImports();
-	await checkSyncClock();
+	await checkSyncStart();
+	await checkQuietLogs();
 	if (process.argv.includes("--synthetic")) {
 		return;
 	}

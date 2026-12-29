@@ -89,6 +89,8 @@ export class SolScribeSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.serverUrl)
 					.onChange(async (value) => {
 						this.plugin.settings.serverUrl = value.trim();
+						// Progress is a time on the old server, so it says nothing about this one.
+						this.plugin.resetSync();
 						await this.plugin.savePluginData();
 					}),
 			);
@@ -175,7 +177,7 @@ export class SolScribeSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Auto-sync new transcriptions")
 			.setDesc(
-				"Periodically import transcriptions completed after the plugin was last synced.",
+				"Periodically import new transcriptions. Turning it on starts from now.",
 			)
 			.addToggle((toggle) =>
 				toggle
@@ -183,7 +185,7 @@ export class SolScribeSettingTab extends PluginSettingTab {
 					.onChange(async (value) => {
 						this.plugin.settings.autoSyncEnabled = value;
 						if (value) {
-							this.plugin.primeSyncWatermark();
+							this.plugin.resetSync();
 						}
 						await this.plugin.savePluginData();
 					}),
