@@ -8,11 +8,15 @@ import {
 	SolScribeSettingTab,
 	type SolScribeSettings,
 } from "./settings";
+import type { TranscriptionSummary } from "./types";
 import { localDateString } from "./vault";
 
 interface SyncState {
-	/** ISO watermark: transcriptions updated after this get auto-imported. */
+	/** Local time of the last sync. Spaces out polls. Empty: start from now. */
 	lastSyncAt: string;
+	/** Newest server update time already synced: later completions get auto-imported.
+	 *  Data from before 0.2.1 lacks it, so its first sync uses lastSyncAt instead. */
+	syncedUpTo: string;
 	/** Failed imports to retry while they remain in the newest-50 response. */
 	pendingImportIds: string[];
 	/** YYYY-MM-DD of the last digest auto-pull, to fire at most once a day. */
@@ -26,9 +30,18 @@ interface PluginData {
 
 const DEFAULT_STATE: SyncState = {
 	lastSyncAt: "",
+	syncedUpTo: "",
 	pendingImportIds: [],
 	lastDigestAutoPullDate: "",
 };
+
+/** Newest server update time among these transcriptions, or "" when there is none. */
+function newestUpdate(transcriptions: TranscriptionSummary[]): string {
+	const times = transcriptions
+		.map((t) => Date.parse(t.updated_at))
+		.filter((time) => !Number.isNaN(time));
+	return times.length > 0 ? new Date(Math.max(...times)).toISOString() : "";
+}
 
 export default class SolScribePlugin extends Plugin {
 	override settings: SolScribeSettings = { ...DEFAULT_SETTINGS };
@@ -94,20 +107,22 @@ export default class SolScribePlugin extends Plugin {
 	}
 
 	/**
-	 * Sets the auto-sync watermark to now, so freshly enabled auto-sync picks
-	 * up transcriptions from this point forward instead of backfilling the
-	 * entire history.
+	 * Makes auto-sync start from now. The next sync only notes the server's newest
+	 * update time, so nothing already on the server is imported. The state object is
+	 * replaced so that a sync still running cannot write its progress into it.
 	 */
-	primeSyncWatermark(): void {
-		if (this.state.lastSyncAt === "") {
-			this.state.lastSyncAt = new Date().toISOString();
-		}
+	resetSync(): void {
+		this.state = {
+			...DEFAULT_STATE,
+			lastDigestAutoPullDate: this.state.lastDigestAutoPullDate,
+		};
 	}
 
 	private notifyError(context: string, err: unknown): void {
 		const message = err instanceof Error ? err.message : String(err);
 		new Notice(`SolScribe: ${context}: ${message}`, 8000);
-		console.error(`SolScribe: ${context}`, err);
+		// The message can carry a note path, and so a transcript title. Keep it out of the log.
+		console.error(`SolScribe: ${context}`);
 	}
 
 	private async pickAndImportTranscript(): Promise<void> {
@@ -205,23 +220,27 @@ export default class SolScribePlugin extends Plugin {
 			return;
 		}
 		const intervalMs = this.settings.autoSyncIntervalMinutes * 60 * 1000;
-		const last = Date.parse(this.state.lastSyncAt);
-		if (!Number.isNaN(last) && Date.now() - last < intervalMs) {
+		const elapsed = Date.now() - Date.parse(this.state.lastSyncAt);
+		// A negative value means the local clock was set back, so sync now.
+		if (elapsed >= 0 && elapsed < intervalMs) {
 			return;
 		}
 		this.autoSyncRunning = true;
 		try {
 			await this.syncNewTranscriptions();
-		} catch (err) {
-			console.error("SolScribe: auto-sync failed", err);
+		} catch {
+			console.error("SolScribe: auto-sync failed");
 		} finally {
 			this.autoSyncRunning = false;
 		}
 	}
 
 	private async syncNewTranscriptions(): Promise<void> {
-		const watermark = Date.parse(this.state.lastSyncAt);
-		const pending = new Set(this.state.pendingImportIds);
+		// Compare server times with a server time: the local clock can be wrong.
+		// With no starting point the comparison is always false, and nothing is new.
+		const state = this.state;
+		const watermark = Date.parse(state.syncedUpTo || state.lastSyncAt);
+		const pending = new Set(state.pendingImportIds);
 		const startedAt = new Date().toISOString();
 		const list = await this.client.listRecentTranscriptions(50);
 
@@ -229,11 +248,7 @@ export default class SolScribePlugin extends Plugin {
 			if (t.status !== "completed") {
 				return false;
 			}
-			if (
-				!pending.has(t.id) &&
-				!Number.isNaN(watermark) &&
-				!(Date.parse(t.updated_at) > watermark)
-			) {
+			if (!pending.has(t.id) && !(Date.parse(t.updated_at) > watermark)) {
 				return false;
 			}
 			if (
@@ -268,8 +283,15 @@ export default class SolScribePlugin extends Plugin {
 			console.error(`SolScribe: ${failed} auto-sync import(s) failed and will be retried`);
 		}
 
-		this.state.pendingImportIds = [...pending];
-		this.state.lastSyncAt = startedAt;
+		state.pendingImportIds = [...pending];
+		state.lastSyncAt = startedAt;
+		// Unfinished transcriptions count only when there is nothing better to start
+		// from. On an empty server everything to come is new.
+		state.syncedUpTo =
+			newestUpdate(list.transcriptions.filter((t) => t.status === "completed")) ||
+			state.syncedUpTo ||
+			newestUpdate(list.transcriptions) ||
+			(list.total === 0 ? new Date(0).toISOString() : "");
 		await this.savePluginData();
 		if (imported > 0) {
 			new Notice(

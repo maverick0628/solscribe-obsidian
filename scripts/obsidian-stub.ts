@@ -32,10 +32,18 @@ export class TFolder extends TAbstractFile {}
 export class Vault {
 	files = new Map<string, string>();
 	folders = new Set<string>();
+	/** Like Obsidian, hand out one TFile object per file for as long as it exists. */
+	private handles = new Map<string, TFile>();
+
+	private handle(path: string): TFile {
+		const file = this.handles.get(path) ?? new TFile(path);
+		this.handles.set(path, file);
+		return file;
+	}
 
 	getAbstractFileByPath(path: string): TAbstractFile | null {
 		const p = normalizePath(path);
-		if (this.files.has(p)) return new TFile(p);
+		if (this.files.has(p)) return this.handle(p);
 		if (this.folders.has(p)) return new TFolder(p);
 		return null;
 	}
@@ -43,7 +51,7 @@ export class Vault {
 	getMarkdownFiles(): TFile[] {
 		return [...this.files.keys()]
 			.filter((p) => p.endsWith(".md"))
-			.map((p) => new TFile(p));
+			.map((p) => this.handle(p));
 	}
 
 	async createFolder(path: string): Promise<void> {
@@ -54,7 +62,8 @@ export class Vault {
 		const p = normalizePath(path);
 		if (this.files.has(p)) throw new Error(`File already exists: ${p}`);
 		this.files.set(p, content);
-		return new TFile(p);
+		this.handles.delete(p);
+		return this.handle(p);
 	}
 
 	async modify(file: TFile, content: string): Promise<void> {

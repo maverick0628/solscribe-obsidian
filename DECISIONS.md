@@ -1,5 +1,17 @@
 # Decisions
 
+## 2026-12-29 — One transcript note at a time, and a memory of notes not yet indexed
+
+A manual import during an auto-sync could create the same note twice, because both looked for it before either wrote it. Transcript writes now queue; digest writes do not. Fetching stays parallel, since a first report can take many seconds. A queue alone is not enough: Obsidian indexes a new note a moment after it is created, so the importer remembers new notes until the index has them.
+
+## 2026-12-29 — Auto-sync measures progress in server time and starts from now
+
+The watermark was this computer's clock compared with the server's `updated_at`, so a fast local clock skipped transcriptions for good. `syncedUpTo` now holds the newest completion the server listed, and `lastSyncAt` only spaces out the polls. Turning auto-sync on, or changing the server URL, clears both and the failed imports waiting for a retry, and the next sync only records where the server is. So a new address for the same server skips what finished since the last sync; import those by hand. Turning it on again used to import everything from the time it was off. An empty reply never moves an existing watermark, or one bad reply would import the history. A new API key keeps the progress, so a key replaced after it expired still catches up. Data saved by 0.2.0 has no server time, so its first sync uses the local one.
+
+## 2026-12-29 — Error logs name the failed step only
+
+An error message can carry a note path, and so a transcript title. The notice on screen still shows it.
+
 ## 2026-12-29 — Persist auto-sync retries independently of the watermark
 
 Compare update timestamps as instants, including timezone offsets. Keep failed import IDs in saved plugin state so advancing the watermark or reloading cannot drop them. Retry once per sync interval without a retry limit while the ID remains in the newest-50 response, removing it on success or when it leaves the response.
