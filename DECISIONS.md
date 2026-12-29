@@ -6,7 +6,7 @@ A manual import during an auto-sync could create the same note twice, because bo
 
 ## 2026-12-29 — Auto-sync measures progress in server time and starts from now
 
-The watermark was this computer's clock compared with the server's `updated_at`, so a fast local clock skipped transcriptions for good. `syncedUpTo` now holds the newest completion the server listed, and `lastSyncAt` only spaces out the polls. Turning auto-sync on, or changing the server URL, clears both, and the next sync only records where the server is. Turning it on again used to import everything from the time it was off. An empty reply never moves an existing watermark, or one bad reply would import the history. A new API key keeps the progress, so a key replaced after it expired still catches up. Data saved by 0.2.0 has no server time, so its first sync uses the local one.
+The watermark was this computer's clock compared with the server's `updated_at`, so a fast local clock skipped transcriptions for good. `syncedUpTo` now holds the newest completion the server listed, and `lastSyncAt` only spaces out the polls. Turning auto-sync on, or changing the server URL, clears both and the failed imports waiting for a retry, and the next sync only records where the server is. So a new address for the same server skips what finished since the last sync; import those by hand. Turning it on again used to import everything from the time it was off. An empty reply never moves an existing watermark, or one bad reply would import the history. A new API key keeps the progress, so a key replaced after it expired still catches up. Data saved by 0.2.0 has no server time, so its first sync uses the local one.
 
 ## 2026-12-29 — Error logs name the failed step only
 

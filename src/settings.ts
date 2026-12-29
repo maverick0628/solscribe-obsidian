@@ -88,6 +88,7 @@ export class SolScribeSettingTab extends PluginSettingTab {
 					.setPlaceholder("https://your-server:8443")
 					.setValue(this.plugin.settings.serverUrl)
 					.onChange(async (value) => {
+						if (value.trim() === this.plugin.settings.serverUrl) return;
 						this.plugin.settings.serverUrl = value.trim();
 						// Progress is a time on the old server, so it says nothing about this one.
 						this.plugin.resetSync();
