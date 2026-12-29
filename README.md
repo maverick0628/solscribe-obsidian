@@ -13,8 +13,8 @@ SolScribe is a self-hosted transcription server (Go + WhisperX). This plugin tal
 
 Not yet in the community plugin directory. Until then:
 
-1. Build from source (below) to get `main.js`. No GitHub release has been published yet; pushing a tag builds a draft release.
-2. Copy `main.js` and `manifest.json` into `<your-vault>/.obsidian/plugins/solscribe/`.
+1. Download `main.js` and `manifest.json` from the [latest release](https://github.com/maverick0628/solscribe-obsidian/releases/latest), or build from source (below).
+2. Copy both files into `<your-vault>/.obsidian/plugins/solscribe/`.
 3. Reload Obsidian, then enable **SolScribe** under Settings → Community plugins.
 
 ## Setup
