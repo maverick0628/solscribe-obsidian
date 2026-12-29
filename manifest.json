@@ -1,7 +1,7 @@
 {
 	"id": "solscribe",
 	"name": "SolScribe",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"minAppVersion": "1.4.0",
 	"description": "Import transcripts and daily digests from a self-hosted SolScribe server into your vault as Markdown notes.",
 	"author": "Duncan Smith",

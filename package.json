@@ -1,6 +1,6 @@
 {
 	"name": "solscribe-obsidian",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Obsidian plugin that pulls SolScribe transcripts and daily digests into your vault.",
 	"main": "main.js",
 	"private": true,
