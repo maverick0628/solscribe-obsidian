@@ -13,6 +13,7 @@ import SolScribePlugin from "../src/main";
 import { SolScribeClient } from "../src/api";
 import { writeDigestNote } from "../src/digest";
 import { TranscriptImporter } from "../src/importer";
+import { REPORT_UNAVAILABLE, type TranscriptionSummary } from "../src/types";
 import { localDateString } from "../src/vault";
 
 function fail(message: string): never {
@@ -61,15 +62,252 @@ async function checkImportNameCollisions(): Promise<void> {
 		}
 	}
 	const actual = [...app.vault.files.values()].sort();
-	const expected = [transcript.id, ...otherIds].map(exportFor).sort();
+	const expected = [transcript.id, ...otherIds].map((id) =>
+		`---\nsource_id: ${id}\n---\n%% solscribe-transcript:start %%\n\nSynthetic transcript ${id}\n%% solscribe-transcript:end %%\n`,
+	).sort();
 	if (actual.length !== expected.length || actual.some((content, index) => content !== expected[index])) {
 		fail("importing colliding names must preserve each transcript's contents");
 	}
 	pass("long titles and repeated ID prefixes preserve each transcript note");
 }
 
+const START = "%% solscribe-transcript:start %%";
+const END = "%% solscribe-transcript:end %%";
+
+function syntheticTranscript(id: string): TranscriptionSummary {
+	return {
+		id, title: `Synthetic ${id}`, duration_seconds: 30, status: "completed",
+		created_at: "2026-12-19T12:00:00Z", updated_at: "2026-12-19T17:31:00Z",
+	};
+}
+
+function syntheticPlugin(app = new App()): SolScribePlugin {
+	const plugin = new SolScribePlugin(app, { id: "solscribe" });
+	plugin.settings.autoSyncEnabled = true;
+	plugin.settings.noteContent = "transcript";
+	plugin.client.exportMarkdown = async (id) => `---\nsource_id: ${id}\n---\nSynthetic body ${id}\n`;
+	return plugin;
+}
+
+// Exercise the real background scheduling gate without exposing it in the plugin API.
+function autoSync(plugin: SolScribePlugin): Promise<void> {
+	return (plugin as unknown as { maybeAutoSync(): Promise<void> }).maybeAutoSync();
+}
+
+async function checkSyncTimestampOffsets(): Promise<void> {
+	const app = new App();
+	const plugin = syntheticPlugin(app);
+	plugin.state.lastSyncAt = "2026-12-19T17:00:00.000Z";
+	const newer = { ...syntheticTranscript("offset-new"), updated_at: "2026-12-19T12:31:00-05:00" };
+	const older = { ...syntheticTranscript("offset-old"), updated_at: "2026-12-19T11:59:00-05:00" };
+	plugin.client.listRecentTranscriptions = async () => ({
+		transcriptions: [newer, older], total: 2, page: 1, limit: 50, total_pages: 1,
+	});
+	await autoSync(plugin);
+	const notes = [...app.vault.files.values()];
+	if (notes.length !== 1 || !notes[0]?.includes("source_id: offset-new")) {
+		fail("auto-sync must compare timestamp instants across timezone offsets");
+	}
+	pass("auto-sync imports a newer offset timestamp and skips an older one");
+}
+
+async function checkSyncRetries(): Promise<void> {
+	const app = new App();
+	let plugin = syntheticPlugin(app);
+	plugin.state.lastSyncAt = "2026-12-19T17:00:00.000Z";
+	const item = syntheticTranscript("retry");
+	let attempts = 0;
+	let shouldFail = true;
+	const configure = (): void => {
+		plugin.client.listRecentTranscriptions = async () => ({
+			transcriptions: [item], total: 1, page: 1, limit: 50, total_pages: 1,
+		});
+		plugin.client.exportMarkdown = async (id) => {
+			attempts++;
+			if (shouldFail) throw new Error("Synthetic import failure");
+			return `---\nsource_id: ${id}\n---\nRecovered synthetic transcript\n`;
+		};
+	};
+	configure();
+	const realNow = Date.now;
+	try {
+		for (let interval = 0; interval < 8; interval++) {
+			const due = Date.parse(plugin.state.lastSyncAt) + plugin.settings.autoSyncIntervalMinutes * 60_000;
+			Date.now = () => due;
+			await autoSync(plugin);
+			if (attempts !== interval + 1) fail("failed imports must retry once every interval without a retry limit");
+			Date.now = () => Date.parse(plugin.state.lastSyncAt) + 1;
+			await autoSync(plugin);
+			if (attempts !== interval + 1) fail("failed imports must not retry before the interval");
+			if (interval === 0) {
+				if (Date.parse(plugin.state.lastSyncAt) <= Date.parse(item.updated_at)) fail("retry test must advance watermark past failed item");
+				const saved: unknown = JSON.parse(JSON.stringify(await plugin.loadData()));
+				plugin = syntheticPlugin(app);
+				await plugin.saveData(saved);
+				await plugin.loadPluginData();
+				configure();
+			}
+		}
+		shouldFail = false;
+		Date.now = () => Date.parse(plugin.state.lastSyncAt) + plugin.settings.autoSyncIntervalMinutes * 60_000;
+		await autoSync(plugin);
+		if (attempts !== 9 || app.vault.files.size !== 1 || plugin.state.pendingImportIds.length !== 0) {
+			fail("successful retry must import and forget the pending ID after reload");
+		}
+		await plugin.loadPluginData();
+		await autoSync(plugin);
+		if (attempts !== 9) fail("successful retries must not be imported again past the watermark");
+	} finally {
+		Date.now = realNow;
+	}
+	pass("failed auto-imports persist across reload, retry each interval without a limit, and clear on success");
+}
+
+async function checkMarkedReimport(): Promise<void> {
+	for (const mode of ["summary", "transcript", "both"] as const) {
+		const app = new App();
+		const plugin = syntheticPlugin(app);
+		let text = "Original synthetic content";
+		plugin.client.exportMarkdown = async () => `---\nsource_id: marked\n---\n${text}\n`;
+		plugin.client.getReport = async () => ({
+			id: "report", transcription_id: "marked", summary: text, key_points: [],
+			decisions: [], follow_ups: [], llm_model: "synthetic", generated_at: "2026-12-19T17:31:00Z",
+		});
+		const importer = new TranscriptImporter(app, plugin.client, () => "Recordings", () => mode);
+		const item = syntheticTranscript("marked");
+		const first = await importer.importTranscription(item);
+		const original = await app.vault.read(first.file);
+		const marker = original.indexOf(START);
+		if (!original.startsWith("---\n") || marker < original.indexOf("\n---\n") ||
+			!original.slice(marker, original.indexOf(END)).includes(text) || !original.endsWith(`${END}\n`)) {
+			fail(`${mode}: new notes must keep frontmatter first and wrap the entire body`);
+		}
+		const front = "---\nsource_id: marked\ncustom_key: keep me\ntitle: User title\ndate: 2026-12-01\nllm_model: User model\ntype: user-type\n---\n";
+		const prefix = front + "User text above\n";
+		const suffix = "\nUser text below\n";
+		await app.vault.modify(first.file, prefix + original.slice(marker) + suffix);
+		text = "Updated synthetic content";
+		await importer.importTranscription({ ...item, title: "Changed server title" });
+		const expected = prefix + `${START}\n` +
+			(mode === "transcript" ? `${text}\n` : `# Changed server title\n\n${text}\n` +
+				(mode === "both" ? `\n## Transcript\n\n${text}\n` : "")) + `${END}\n` + suffix;
+		if (await app.vault.read(first.file) !== expected) fail(`${mode}: re-import must replace only the marked body and preserve all frontmatter`);
+	}
+	pass("all content modes wrap new bodies and re-import preserves frontmatter and surrounding text");
+}
+
+async function checkLegacyReimport(): Promise<void> {
+	const app = new App();
+	const plugin = syntheticPlugin(app);
+	const importer = new TranscriptImporter(app, plugin.client, () => "Recordings", () => "transcript");
+	const item = syntheticTranscript("legacy");
+	const legacy = "---\nsource_id: legacy\ncustom: preserved\n---\nOld synthetic body and user text";
+	const file = await app.vault.create("Older note.md", legacy);
+	await importer.importTranscription(item);
+	const first = await app.vault.read(file);
+	if (first !== legacy + `\n\n${START}\nSynthetic body legacy\n${END}\n`) fail("legacy import must preserve the full old note and append one marked section");
+	plugin.client.exportMarkdown = async () => "---\nsource_id: legacy\n---\nReplacement body\n";
+	await importer.importTranscription(item);
+	if (await app.vault.read(file) !== legacy + `\n\n${START}\nReplacement body\n${END}\n` || app.vault.files.size !== 1) {
+		fail("second legacy re-import must replace the appended section without adding another");
+	}
+	pass("legacy notes retain their full text and gain exactly one replaceable section");
+}
+
+async function checkUnavailableSummary(): Promise<void> {
+	for (const mode of ["summary", "both"] as const) {
+		const app = new App();
+		const plugin = syntheticPlugin(app);
+		let summary = "Useful synthetic summary";
+		plugin.client.getReport = async () => ({
+			id: "report", transcription_id: "summary", summary, key_points: [], decisions: [],
+			follow_ups: [], llm_model: "synthetic", generated_at: "2026-12-19T17:31:00Z",
+		});
+		const importer = new TranscriptImporter(app, plugin.client, () => "Recordings", () => mode);
+		const item = syntheticTranscript("summary");
+		const first = await importer.importTranscription(item);
+		const good = await app.vault.read(first.file);
+		summary = REPORT_UNAVAILABLE;
+		const result = await importer.importTranscription(item);
+		if (!result.summaryUnavailable || await app.vault.read(first.file) !== good) fail(`${mode}: unavailable analysis must report its status and preserve existing content`);
+	}
+	pass("unavailable analysis preserves existing marked content and reports summaryUnavailable");
+}
+
+async function checkDamagedMarkers(): Promise<void> {
+	const front = "---\nsource_id: damaged\n---\n";
+	const cases = {
+		"end marker deleted": `${front}${START}\nOld body\nMy notes\n`,
+		"start marker deleted": `${front}Old body\n${END}\nMy notes\n`,
+		"markers reversed": `${front}${END}\nOld body\n${START}\nMy notes\n`,
+	};
+	for (const [name, damaged] of Object.entries(cases)) {
+		const app = new App();
+		const plugin = syntheticPlugin(app);
+		let text = "First";
+		plugin.client.exportMarkdown = async () => `${front}${text}\n`;
+		const importer = new TranscriptImporter(app, plugin.client, () => "Recordings", () => "transcript");
+		const file = await app.vault.create("Damaged note.md", damaged);
+		for (text of ["First", "Second", "Third"]) {
+			await importer.importTranscription(syntheticTranscript("damaged"));
+			if (await app.vault.read(file) !== `${damaged}\n${START}\n${text}\n${END}\n`) {
+				fail(`${name}: re-import must keep every line and manage one new section`);
+			}
+		}
+	}
+	pass("damaged markers never cost note text, however often the note is re-imported");
+}
+
+async function checkMarkerTextInBody(): Promise<void> {
+	const app = new App();
+	const plugin = syntheticPlugin(app);
+	plugin.client.exportMarkdown = async () => `---\nsource_id: quoted\n---\nBefore ${END} middle ${START} after\n`;
+	const importer = new TranscriptImporter(app, plugin.client, () => "Recordings", () => "transcript");
+	const { file } = await importer.importTranscription(syntheticTranscript("quoted"));
+	const first = await app.vault.read(file);
+	await importer.importTranscription(syntheticTranscript("quoted"));
+	if (await app.vault.read(file) !== first || first.split(START).length !== 2 || first.split(END).length !== 2) {
+		fail("marker text inside an imported body must not act as a marker");
+	}
+	pass("marker text inside an imported body stays plain text");
+}
+
+async function checkSyncState(): Promise<void> {
+	const plugin = syntheticPlugin();
+	// Data saved by 0.2.0, before pendingImportIds existed.
+	await plugin.saveData({ settings: plugin.settings, state: { lastSyncAt: "2026-12-19T17:00:00.000Z", lastDigestAutoPullDate: "" } });
+	await plugin.loadPluginData();
+	const undated = { ...syntheticTranscript("undated"), updated_at: "" };
+	let listed = [syntheticTranscript("gone"), undated];
+	const attempts: string[] = [];
+	plugin.client.listRecentTranscriptions = async () => ({
+		transcriptions: listed, total: listed.length, page: 1, limit: 50, total_pages: 1,
+	});
+	plugin.client.exportMarkdown = async (id) => {
+		attempts.push(id);
+		throw new Error("Synthetic import failure");
+	};
+	await autoSync(plugin);
+	if (attempts.join() !== "gone" || plugin.state.pendingImportIds.join() !== "gone") {
+		fail("0.2.0 data must sync, and an item without a date must not be imported every interval");
+	}
+	listed = [];
+	plugin.state.lastSyncAt = "2026-12-19T17:00:00.000Z";
+	await autoSync(plugin);
+	if (plugin.state.pendingImportIds.length !== 0) fail("an ID that left the newest-50 list must be forgotten");
+	pass("0.2.0 plugin data loads, undated items are skipped and unlisted failures are forgotten");
+}
+
 async function main(): Promise<void> {
 	await checkImportNameCollisions();
+	await checkSyncTimestampOffsets();
+	await checkSyncRetries();
+	await checkMarkedReimport();
+	await checkLegacyReimport();
+	await checkUnavailableSummary();
+	await checkDamagedMarkers();
+	await checkMarkerTextInBody();
+	await checkSyncState();
 	if (process.argv.includes("--synthetic")) {
 		return;
 	}

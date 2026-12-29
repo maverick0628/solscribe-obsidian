@@ -62,6 +62,12 @@ export class Vault {
 		this.files.set(file.path, content);
 	}
 
+	async process(file: TFile, fn: (data: string) => string): Promise<string> {
+		const content = fn(await this.read(file));
+		await this.modify(file, content);
+		return content;
+	}
+
 	async read(file: TFile): Promise<string> {
 		const content = this.files.get(file.path);
 		if (content === undefined) throw new Error(`No such file: ${file.path}`);
