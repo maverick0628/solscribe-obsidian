@@ -1,0 +1,11 @@
+{
+	"extends": "../tsconfig.json",
+	"compilerOptions": {
+		"baseUrl": "..",
+		"paths": {
+			"obsidian": ["scripts/obsidian-stub.ts"]
+		},
+		"types": ["node"]
+	},
+	"include": ["../src/**/*.ts", "./**/*.ts"]
+}

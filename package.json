@@ -1,0 +1,28 @@
+{
+	"name": "solscribe-obsidian",
+	"version": "0.2.0",
+	"description": "Obsidian plugin that pulls SolScribe transcripts and daily digests into your vault.",
+	"main": "main.js",
+	"private": true,
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc --noEmit && node esbuild.config.mjs production",
+		"typecheck": "tsc --noEmit && tsc --noEmit -p scripts/tsconfig.json",
+		"harness": "esbuild scripts/harness.ts --bundle --platform=node --format=cjs --alias:obsidian=./scripts/obsidian-stub.ts --outfile=.harness.js --log-level=warning && node .harness.js"
+	},
+	"keywords": [
+		"obsidian",
+		"transcription",
+		"solscribe"
+	],
+	"author": "Duncan Smith",
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^22.10.0",
+		"builtin-modules": "^4.0.0",
+		"esbuild": "^0.25.12",
+		"obsidian": "latest",
+		"tslib": "^2.8.0",
+		"typescript": "^5.7.0"
+	}
+}
