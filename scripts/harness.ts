@@ -298,6 +298,89 @@ async function checkSyncState(): Promise<void> {
 	pass("0.2.0 plugin data loads, undated items are skipped and unlisted failures are forgotten");
 }
 
+async function checkSimultaneousImports(): Promise<void> {
+	const app = new App();
+	// Obsidian indexes a new note a moment after it is created.
+	const indexed = app.metadataCache.getFileCache.bind(app.metadataCache);
+	let indexing = true;
+	app.metadataCache.getFileCache = (file) => (indexing ? null : indexed(file));
+	const plugin = syntheticPlugin(app);
+	const importer = new TranscriptImporter(app, plugin.client, () => "Recordings", () => "transcript");
+	const item = syntheticTranscript("twice");
+	const sameName = { ...syntheticTranscript("other"), title: item.title };
+	const results = await Promise.all([item, item, sameName].map((t) => importer.importTranscription(t)));
+	if (app.vault.files.size !== 2 || results.filter((r) => r.created).length !== 2) {
+		fail("simultaneous imports must create one note for each transcript");
+	}
+	await importer.importTranscription(item);
+	if (app.vault.files.size !== 2) fail("a re-import before the note is indexed must update it");
+	const first = results[0];
+	if (first === undefined) fail("missing import result");
+	app.vault.files.delete(first.file.path);
+	if (!(await importer.importTranscription(item)).created) fail("a deleted note must be created again");
+	indexing = false;
+	if ((await importer.importTranscription(item)).created) fail("an indexed note must be updated in place");
+	plugin.client.exportMarkdown = async () => { throw new Error("Synthetic import failure"); };
+	await importer.importTranscription(item).catch(() => undefined);
+	app.vault.create = async () => { throw new Error("Synthetic write failure"); };
+	plugin.client.exportMarkdown = async (id) => `---\nsource_id: ${id}\n---\nBody\n`;
+	await importer.importTranscription(syntheticTranscript("unwritable")).catch(() => undefined);
+	if ((await importer.importTranscription(item)).created) fail("a failed import must not block the next one");
+	pass("simultaneous imports and late indexing never create a second note");
+}
+
+async function checkSyncClock(): Promise<void> {
+	const at = (minute: number): string => `2026-12-19T17:${String(minute).padStart(2, "0")}:00.000Z`;
+	const app = new App();
+	let plugin = syntheticPlugin(app);
+	let listed: TranscriptionSummary[] = [];
+	const configure = (): void => {
+		plugin.client.listRecentTranscriptions = async () => ({
+			transcriptions: listed, total: listed.length, page: 1, limit: 50, total_pages: 1,
+		});
+	};
+	configure();
+	const has = (id: string): boolean => [...app.vault.files.values()].some((c) => c.includes(`source_id: ${id}`));
+	const realNow = Date.now;
+	// This computer runs two hours ahead of the server.
+	let local = Date.parse("2026-12-19T19:00:00.000Z");
+	Date.now = () => local;
+	const tick = async (): Promise<void> => {
+		local += plugin.settings.autoSyncIntervalMinutes * 60_000;
+		await autoSync(plugin);
+		plugin.state.lastSyncAt = new Date(local).toISOString();
+	};
+	try {
+		plugin.state.lastSyncAt = new Date(local).toISOString();
+		await tick();
+		listed = [{ ...syntheticTranscript("first"), updated_at: at(10) }];
+		await tick();
+		if (!has("first")) fail("the first transcript on an empty server must import when the local clock is ahead");
+		listed = [
+			{ ...syntheticTranscript("running"), status: "processing", updated_at: at(30) },
+			{ ...syntheticTranscript("second"), updated_at: at(20) }, ...listed,
+		];
+		await tick();
+		if (!has("second") || has("running")) fail("a finished transcript must import when the local clock is ahead");
+		const saved: unknown = JSON.parse(JSON.stringify(await plugin.loadData()));
+		plugin = syntheticPlugin(app);
+		await plugin.saveData(saved);
+		await plugin.loadPluginData();
+		configure();
+		listed = [{ ...syntheticTranscript("running"), updated_at: at(25) }, ...listed.slice(1)];
+		await tick();
+		if (!has("running")) fail("an unfinished transcript must not advance the watermark");
+		// The computer's clock is corrected backwards.
+		local = Date.parse("2026-12-19T17:40:00.000Z");
+		listed = [{ ...syntheticTranscript("corrected"), updated_at: at(41) }, ...listed];
+		await autoSync(plugin);
+		if (!has("corrected")) fail("a clock set back must not pause auto-sync");
+	} finally {
+		Date.now = realNow;
+	}
+	pass("auto-sync compares server times with server times, whatever the local clock says");
+}
+
 async function main(): Promise<void> {
 	await checkImportNameCollisions();
 	await checkSyncTimestampOffsets();
@@ -308,6 +391,8 @@ async function main(): Promise<void> {
 	await checkDamagedMarkers();
 	await checkMarkerTextInBody();
 	await checkSyncState();
+	await checkSimultaneousImports();
+	await checkSyncClock();
 	if (process.argv.includes("--synthetic")) {
 		return;
 	}

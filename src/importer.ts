@@ -153,6 +153,11 @@ export function renderSummaryNote(
  * duplicating it, even if the note was renamed or moved.
  */
 export class TranscriptImporter {
+	/** The last vault write. Each write waits for it, so two imports never race. */
+	private lastWrite: Promise<unknown> = Promise.resolve();
+	/** New notes by transcription ID, until Obsidian has indexed them. */
+	private readonly unindexed = new Map<string, TFile>();
+
 	constructor(
 		private readonly app: App,
 		private readonly client: SolScribeClient,
@@ -194,9 +199,36 @@ export class TranscriptImporter {
 		const { content, summaryUnavailable } =
 			await this.buildContent(transcription);
 
+		const write = this.lastWrite.then(() =>
+			this.writeNote(transcription, content, summaryUnavailable),
+		);
+		this.lastWrite = write.catch(() => undefined);
+		return write;
+	}
+
+	private findNote(id: string): TFile | null {
+		const indexed = findNoteBySourceId(this.app, id);
+		const created = this.unindexed.get(id);
+		if (indexed !== null || created === undefined) {
+			this.unindexed.delete(id);
+			return indexed;
+		}
+		const file = this.app.vault.getAbstractFileByPath(created.path);
+		if (file instanceof TFile && this.app.metadataCache.getFileCache(file) === null) {
+			return file;
+		}
+		this.unindexed.delete(id);
+		return null;
+	}
+
+	private async writeNote(
+		transcription: TranscriptionSummary,
+		content: string,
+		summaryUnavailable: boolean,
+	): Promise<ImportResult> {
 		const { front, body: rawBody } = splitFrontmatter(content);
 		const body = withoutMarkers(rawBody);
-		const existing = findNoteBySourceId(this.app, transcription.id);
+		const existing = this.findNote(transcription.id);
 		if (existing !== null) {
 			await this.app.vault.process(existing, (current) =>
 				updateNote(current, body, summaryUnavailable),
@@ -219,6 +251,7 @@ export class TranscriptImporter {
 		}
 
 		const file = await this.app.vault.create(path, front + markedBody(body));
+		this.unindexed.set(transcription.id, file);
 		return { file, created: true, summaryUnavailable };
 	}
 }
