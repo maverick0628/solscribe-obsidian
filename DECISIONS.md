@@ -1,5 +1,9 @@
 # Decisions
 
+## 2026-12-30 — Secure defaults without breaking self-hosted HTTP
+
+New scheme-less addresses default to HTTPS. Explicit self-hosted HTTP remains supported with a persistent risk disclosure and origin-bound consent. Existing explicit HTTP addresses retain their prior choice, while legacy bare addresses are rewritten with their original HTTP scheme and pause for consent. No migration resets sync state, and blocked background operations do not advance it. Save connection settings deliberately rather than on partial input. Obsidian's native transport verifies HTTPS; the unsafe desktop certificate bypass is retired, with a persistent migration warning until a verified test succeeds. Redirect behavior belongs to Obsidian's transport and must not be assumed safe. The README explains risk and migration. The headless harness verifies origin binding, legacy migration and trusted/untrusted/mismatched certificates as well as real loopback HTTP. Native desktop and mobile network policy and redirect behavior remain release validation gates.
+
 ## 2026-12-29 — One transcript note at a time, and a memory of notes not yet indexed
 
 A manual import during an auto-sync could create the same note twice, because both looked for it before either wrote it. Transcript writes now queue; digest writes do not. Fetching stays parallel, since a first report can take many seconds. A queue alone is not enough: Obsidian indexes a new note a moment after it is created, so the importer remembers new notes until the index has them.

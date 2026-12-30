@@ -167,7 +167,9 @@ export class TranscriptImporter {
 
 	private async buildContent(
 		transcription: TranscriptionSummary,
+		assertCurrent: () => void,
 	): Promise<{ content: string; summaryUnavailable: boolean }> {
+		assertCurrent();
 		const mode = this.noteContent();
 
 		if (mode === "transcript") {
@@ -178,6 +180,7 @@ export class TranscriptImporter {
 		}
 
 		const report = await this.client.getReport(transcription.id);
+		assertCurrent();
 		const summaryUnavailable = !reportHasContent(report);
 		const summaryNote = renderSummaryNote(transcription, report);
 
@@ -195,13 +198,18 @@ export class TranscriptImporter {
 
 	async importTranscription(
 		transcription: TranscriptionSummary,
+		stillCurrent: () => boolean = () => true,
 	): Promise<ImportResult> {
+		const assertCurrent = (): void => {
+			if (!stillCurrent()) throw new Error("SolScribe connection changed during import. Try again.");
+		};
 		const { content, summaryUnavailable } =
-			await this.buildContent(transcription);
+			await this.buildContent(transcription, assertCurrent);
 
-		const write = this.lastWrite.then(() =>
-			this.writeNote(transcription, content, summaryUnavailable),
-		);
+		const write = this.lastWrite.then(() => {
+			assertCurrent();
+			return this.writeNote(transcription, content, summaryUnavailable);
+		});
 		this.lastWrite = write.catch(() => undefined);
 		return write;
 	}

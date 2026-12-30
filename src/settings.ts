@@ -1,13 +1,15 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type SolScribePlugin from "./main";
+import { parseEndpoint } from "./api";
 
 export type NoteContent = "summary" | "transcript" | "both";
 
 export interface SolScribeSettings {
 	serverUrl: string;
 	apiKey: string;
-	/** Desktop only: accept a self-signed TLS certificate on the server. */
-	allowSelfSignedCerts: boolean;
+	/** Consent is specific to a normalized HTTP scheme, hostname and port. */
+	httpConsentOrigin: string;
+	tlsMigrationWarning: boolean;
 	/** Vault folder for imported transcript notes. */
 	transcriptFolder: string;
 	/**
@@ -41,7 +43,8 @@ export interface SolScribeSettings {
 export const DEFAULT_SETTINGS: SolScribeSettings = {
 	serverUrl: "",
 	apiKey: "",
-	allowSelfSignedCerts: false,
+	httpConsentOrigin: "",
+	tlsMigrationWarning: false,
 	transcriptFolder: "SolScribe/Transcripts",
 	noteContent: "summary",
 	digestFolder: "SolScribe/Digests",
@@ -78,51 +81,54 @@ export class SolScribeSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl).setName("Connection").setHeading();
 
+		let draftUrl = this.plugin.settings.serverUrl;
+		let draftKey = this.plugin.settings.apiKey;
 		new Setting(containerEl)
 			.setName("Server URL")
-			.setDesc(
-				"Base URL of your SolScribe server, e.g. https://solscribe.local:8443",
-			)
-			.addText((text) =>
-				text
-					.setPlaceholder("https://your-server:8443")
-					.setValue(this.plugin.settings.serverUrl)
-					.onChange(async (value) => {
-						if (value.trim() === this.plugin.settings.serverUrl) return;
-						this.plugin.settings.serverUrl = value.trim();
-						// Progress is a time on the old server, so it says nothing about this one.
-						this.plugin.resetSync();
-						await this.plugin.savePluginData();
-					}),
-			);
+			.setDesc("HTTPS is the default. For a self-hosted HTTP server enter http:// explicitly, save, and allow HTTP for that server.")
+			.addText((text) => text.setPlaceholder("https://your-server:8443").setValue(draftUrl).onChange((value) => { draftUrl = value; }));
 
 		new Setting(containerEl)
 			.setName("API key")
-			.setDesc("SolScribe API key (Settings → API Keys in the web app).")
+			.setDesc("Read-scope SolScribe API key (Settings → API Keys in the web app).")
 			.addText((text) => {
 				text.inputEl.type = "password";
-				text
-					.setPlaceholder("hxs_…")
-					.setValue(this.plugin.settings.apiKey)
-					.onChange(async (value) => {
-						this.plugin.settings.apiKey = value.trim();
-						await this.plugin.savePluginData();
-					});
+				text.setPlaceholder("hxs_…").setValue(draftKey).onChange((value) => { draftKey = value; });
 			});
 
 		new Setting(containerEl)
-			.setName("Trust self-signed certificates")
-			.setDesc(
-				"Desktop only: accept the server's self-signed TLS certificate (typical for LAN self-hosted instances). Leave off for servers with real certificates.",
-			)
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.allowSelfSignedCerts)
-					.onChange(async (value) => {
-						this.plugin.settings.allowSelfSignedCerts = value;
-						await this.plugin.savePluginData();
-					}),
-			);
+			.setName("Save connection")
+			.setDesc("Only saved settings are used for tests and background imports. Check the address before saving: your key will be sent to that server.")
+			.addButton((btn) => btn.setButtonText("Save").onClick(async () => {
+				btn.setDisabled(true);
+				try {
+					await this.plugin.saveConnection(draftUrl, draftKey);
+					this.display();
+					new Notice("SolScribe connection settings saved.");
+				} catch (error) {
+					new Notice(error instanceof Error ? error.message : String(error));
+					btn.setDisabled(false);
+				}
+			}));
+
+		let endpoint;
+		try { endpoint = parseEndpoint(this.plugin.settings.serverUrl); } catch { /* not yet configured */ }
+		if (endpoint?.insecure) {
+			const origin = endpoint.origin;
+			new Setting(containerEl)
+				.setName("Allow HTTP for " + origin)
+				.setDesc("HTTP is not encrypted. Anyone on the network path can read your API key and transcripts or alter responses. On another network this address may reach a different device. Use only on a trusted LAN or VPN; HTTPS is recommended.")
+				.addToggle((toggle) => toggle.setValue(this.plugin.settings.httpConsentOrigin === origin).onChange(async (accepted) => {
+					try { await this.plugin.setHttpConsent(origin, accepted); }
+					catch (error) { new Notice(error instanceof Error ? error.message : String(error)); this.display(); }
+				}));
+		}
+
+		new Setting(containerEl)
+			.setName("Certificate verification")
+			.setDesc(this.plugin.settings.tlsMigrationWarning && !endpoint?.insecure
+				? "The old certificate bypass was removed. Configure a certificate trusted by your device and matching the hostname, then use Test connection. This warning remains until a verified HTTPS test succeeds."
+				: "HTTPS requires a certificate trusted by the device and matching the server hostname. Untrusted certificates are never bypassed.");
 
 		new Setting(containerEl)
 			.setName("Test connection")
@@ -131,7 +137,9 @@ export class SolScribeSettingTab extends PluginSettingTab {
 				btn.setButtonText("Test").onClick(async () => {
 					btn.setDisabled(true);
 					try {
-						const version = await this.plugin.client.testConnection();
+						if (draftUrl !== this.plugin.settings.serverUrl || draftKey !== this.plugin.settings.apiKey) throw new Error("Save connection settings before testing.");
+						const version = await this.plugin.testSavedConnection();
+						this.display();
 						new Notice(`Connected to SolScribe v${version}`);
 					} catch (err) {
 						new Notice(
