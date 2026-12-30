@@ -1,8 +1,8 @@
 # Decisions
 
-## 2026-12-30 — HTTPS with verified certificates on every platform
+## 2026-12-30 — Secure defaults without breaking self-hosted HTTP
 
-Treat a scheme-less server address as HTTPS, reject HTTP and malformed or credential-bearing URLs before the API key reaches transport, and use Obsidian's native request API without a certificate bypass. Retire the saved desktop bypass, preserving the rest of the settings and sync watermark. The settings and README explain how to configure certificates trusted by the device. This deliberately stops connections to HTTP or untrusted self-signed servers until the server has trusted TLS. Synthetic tests cover migration, URL rejection and no insecure retry; disposable loopback TLS fixtures separately verify trusted, untrusted and hostname-mismatched certificates through the headless stub. Actual Obsidian desktop/mobile acceptance is a separate gate.
+New scheme-less addresses default to HTTPS. Explicit self-hosted HTTP remains supported with a persistent risk disclosure and origin-bound consent. Existing explicit HTTP addresses retain their prior choice, while legacy bare addresses are rewritten with their original HTTP scheme and pause for consent. No migration resets sync state, and blocked background operations do not advance it. Save connection settings deliberately rather than on partial input. Obsidian's native transport verifies HTTPS; the unsafe desktop certificate bypass is retired, with a persistent migration warning until a verified test succeeds. Redirect behavior belongs to Obsidian's transport and must not be assumed safe. The README explains risk and migration. The headless harness verifies origin binding, legacy migration and trusted/untrusted/mismatched certificates as well as real loopback HTTP. Native desktop and mobile network policy and redirect behavior remain release validation gates.
 
 ## 2026-12-29 — One transcript note at a time, and a memory of notes not yet indexed
 

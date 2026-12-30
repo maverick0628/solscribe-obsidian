@@ -12,6 +12,7 @@
  *     --outfile=.harness-nollm.js && node .harness-nollm.js
  */
 import { App } from "obsidian";
+import { parseEndpoint } from "../src/api";
 import SolScribePlugin from "../src/main";
 import { writeDigestNote } from "../src/digest";
 import { TranscriptImporter } from "../src/importer";
@@ -38,7 +39,7 @@ async function main(): Promise<void> {
 	const app = new App();
 	const plugin = new SolScribePlugin(app as never, { id: "solscribe" } as never);
 	await plugin.saveData({
-		settings: { serverUrl, apiKey, synthesizeReflection: false },
+		settings: { serverUrl: parseEndpoint(serverUrl).url, httpConsentOrigin: parseEndpoint(serverUrl).insecure ? parseEndpoint(serverUrl).origin : "", apiKey, synthesizeReflection: false },
 		state: {},
 	});
 	await plugin.onload();

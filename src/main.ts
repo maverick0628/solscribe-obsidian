@@ -1,5 +1,5 @@
 import { Notice, Plugin } from "obsidian";
-import { SolScribeClient } from "./api";
+import { parseEndpoint, SolScribeClient } from "./api";
 import { writeDigestNote } from "./digest";
 import { TranscriptImporter } from "./importer";
 import { TranscriptionSuggestModal } from "./modal";
@@ -49,6 +49,7 @@ export default class SolScribePlugin extends Plugin {
 	client: SolScribeClient = new SolScribeClient(() => ({
 		serverUrl: this.settings.serverUrl,
 		apiKey: this.settings.apiKey,
+		httpConsentOrigin: this.settings.httpConsentOrigin,
 	}));
 	private importer: TranscriptImporter = new TranscriptImporter(
 		this.app,
@@ -57,6 +58,7 @@ export default class SolScribePlugin extends Plugin {
 		() => this.settings.noteContent,
 	);
 	private autoSyncRunning = false;
+	private connectionRevision = 0;
 
 	override async onload(): Promise<void> {
 		await this.loadPluginData();
@@ -96,14 +98,74 @@ export default class SolScribePlugin extends Plugin {
 	async loadPluginData(): Promise<void> {
 		const raw: unknown = await this.loadData();
 		const data = (raw ?? {}) as Partial<PluginData>;
-		// 0.2.1 used a desktop TLS bypass. Drop it even if it was enabled;
-		// the native transport now always verifies the server certificate.
-		const { allowSelfSignedCerts, ...settings } = (data.settings ?? {}) as Partial<SolScribeSettings> & { allowSelfSignedCerts?: boolean };
+		const legacy = (data.settings ?? {}) as Partial<SolScribeSettings> & { allowSelfSignedCerts?: boolean };
+		const { allowSelfSignedCerts, ...settings } = legacy;
 		this.settings = { ...DEFAULT_SETTINGS, ...settings };
-		if (allowSelfSignedCerts === true) {
-			new Notice("SolScribe: the old self-signed certificate bypass has been removed. Configure a trusted HTTPS certificate, then test the connection in settings.", 10000);
-		}
 		this.state = { ...DEFAULT_STATE, ...data.state };
+		// The old scheme-less default was HTTP. Preserve that endpoint, never
+		// silently upgrade or downgrade it, and require consent for implicit HTTP.
+		let migrated = "allowSelfSignedCerts" in legacy;
+		if (this.settings.serverUrl && !("httpConsentOrigin" in legacy)) {
+			try {
+				const explicitHttp = /^http:\/\//i.test(this.settings.serverUrl.trim());
+				const endpoint = parseEndpoint(this.settings.serverUrl, "http");
+				this.settings.serverUrl = endpoint.url;
+				this.settings.httpConsentOrigin = endpoint.insecure && explicitHttp ? endpoint.origin : "";
+				if (!endpoint.insecure && allowSelfSignedCerts === true) this.settings.tlsMigrationWarning = true;
+				migrated = true;
+			} catch {
+				// Preserve an invalid legacy address so the user can correct it.
+				migrated = true;
+			}
+		}
+		if (migrated) {
+			await this.savePluginData();
+			if (this.settings.tlsMigrationWarning) new Notice("SolScribe: the former self-signed certificate bypass was removed. Configure trusted HTTPS and use Test connection.", 10000);
+			else if (/^http:\/\//i.test(this.settings.serverUrl) && !this.settings.httpConsentOrigin) new Notice("SolScribe: your existing HTTP address was preserved. Auto-import pauses until you allow HTTP for this server in settings.", 10000);
+		}
+	}
+
+	/** Save only deliberate edits, not partially typed URLs or API keys. */
+	async saveConnection(serverUrl: string, apiKey: string): Promise<void> {
+		const next = serverUrl.trim() ? parseEndpoint(serverUrl) : undefined;
+		let previous;
+		try { previous = parseEndpoint(this.settings.serverUrl); } catch { /* unset or malformed */ }
+		const changed = (next?.url ?? "") !== (previous?.url ?? this.settings.serverUrl);
+		const keyChanged = apiKey.trim() !== this.settings.apiKey;
+		if (!changed && !keyChanged) return;
+		this.connectionRevision++;
+		this.settings.serverUrl = next?.url ?? "";
+		this.settings.apiKey = apiKey.trim();
+		if (previous?.origin !== next?.origin) this.settings.httpConsentOrigin = "";
+		// Preserve progress across an HTTP-to-HTTPS scheme-only change.
+		// A different host, port, or base path may be a different server.
+		if (changed && previous && next) {
+			const oldUrl = new URL(previous.url);
+			const newUrl = new URL(next.url);
+			if (oldUrl.hostname !== newUrl.hostname || oldUrl.port !== newUrl.port || oldUrl.pathname !== newUrl.pathname) this.resetSync();
+		} else if (changed) {
+			this.resetSync();
+		}
+		await this.savePluginData();
+	}
+
+	async setHttpConsent(origin: string, accepted: boolean): Promise<void> {
+		const endpoint = parseEndpoint(this.settings.serverUrl);
+		if (!endpoint.insecure || endpoint.origin !== origin) throw new Error("The server address changed. Review the HTTP setting again.");
+		this.connectionRevision++;
+		this.settings.httpConsentOrigin = accepted ? origin : "";
+		await this.savePluginData();
+	}
+
+	async testSavedConnection(): Promise<string> {
+		const revision = this.connectionRevision;
+		const version = await this.client.testConnection();
+		if (revision !== this.connectionRevision) throw new Error("Connection settings changed during the test. Save and test again.");
+		if (!parseEndpoint(this.settings.serverUrl).insecure && this.settings.tlsMigrationWarning) {
+			this.settings.tlsMigrationWarning = false;
+			await this.savePluginData();
+		}
+		return version;
 	}
 
 	async savePluginData(): Promise<void> {
@@ -131,9 +193,12 @@ export default class SolScribePlugin extends Plugin {
 	}
 
 	private async pickAndImportTranscript(): Promise<void> {
+		const revision = this.connectionRevision;
+		const current = () => revision === this.connectionRevision && this.client.isConnectionReady();
 		let completed;
 		try {
 			const list = await this.client.listRecentTranscriptions(50);
+			if (!current()) throw new Error("Connection settings changed. Choose a transcript again.");
 			completed = list.transcriptions.filter((t) => t.status === "completed");
 		} catch (err) {
 			this.notifyError("failed to list transcriptions", err);
@@ -146,7 +211,7 @@ export default class SolScribePlugin extends Plugin {
 		new TranscriptionSuggestModal(this.app, completed, (item) => {
 			void (async () => {
 				try {
-					const result = await this.importer.importTranscription(item);
+					const result = await this.importer.importTranscription(item, current);
 					new Notice(
 						`SolScribe: ${result.created ? "imported" : "updated"} "${result.file.basename}"`,
 					);
@@ -164,7 +229,8 @@ export default class SolScribePlugin extends Plugin {
 		}).open();
 	}
 
-	private async pullDigest(day: Date): Promise<void> {
+	private async pullDigest(day: Date, interactive = true): Promise<void> {
+		const revision = this.connectionRevision;
 		const date = localDateString(day);
 		try {
 			const digest = await this.client.getDigest(
@@ -172,6 +238,10 @@ export default class SolScribePlugin extends Plugin {
 				this.settings.synthesizeReflection,
 				this.settings.minScore,
 			);
+			if (revision !== this.connectionRevision || !this.client.isConnectionReady()) {
+				if (interactive) new Notice("SolScribe connection changed during the digest pull. Try again.");
+				return;
+			}
 			if (digest.transcription_count === 0) {
 				new Notice(`SolScribe: no transcriptions on ${date}.`);
 				return;
@@ -192,7 +262,7 @@ export default class SolScribePlugin extends Plugin {
 	}
 
 	private async backgroundTick(): Promise<void> {
-		if (this.settings.serverUrl === "" || this.settings.apiKey === "") {
+		if (!this.client.isConnectionReady()) {
 			return;
 		}
 		await this.maybeAutoPullDigest();
@@ -200,7 +270,7 @@ export default class SolScribePlugin extends Plugin {
 	}
 
 	private async maybeAutoPullDigest(): Promise<void> {
-		if (!this.settings.autoPullDigest) {
+		if (!this.settings.autoPullDigest || !this.client.isConnectionReady()) {
 			return;
 		}
 		const now = new Date();
@@ -215,13 +285,21 @@ export default class SolScribePlugin extends Plugin {
 		}
 		// Mark before pulling so a failing server doesn't retry every minute;
 		// the manual commands remain available for recovery.
-		this.state.lastDigestAutoPullDate = target;
+		const state = this.state;
+		const previousDate = state.lastDigestAutoPullDate;
+		const revision = this.connectionRevision;
+		state.lastDigestAutoPullDate = target;
 		await this.savePluginData();
-		await this.pullDigest(yesterday);
+		if (revision === this.connectionRevision && this.client.isConnectionReady()) await this.pullDigest(yesterday, false);
+		// Do not consume today's attempt if HTTP consent or the connection changed.
+		if (revision !== this.connectionRevision && this.state === state && state.lastDigestAutoPullDate === target) {
+			state.lastDigestAutoPullDate = previousDate;
+			await this.savePluginData();
+		}
 	}
 
 	private async maybeAutoSync(): Promise<void> {
-		if (!this.settings.autoSyncEnabled || this.autoSyncRunning) {
+		if (!this.settings.autoSyncEnabled || this.autoSyncRunning || !this.client.isConnectionReady()) {
 			return;
 		}
 		const intervalMs = this.settings.autoSyncIntervalMinutes * 60 * 1000;
@@ -244,10 +322,13 @@ export default class SolScribePlugin extends Plugin {
 		// Compare server times with a server time: the local clock can be wrong.
 		// With no starting point the comparison is always false, and nothing is new.
 		const state = this.state;
+		const revision = this.connectionRevision;
+		const current = () => this.state === state && this.connectionRevision === revision && this.client.isConnectionReady();
 		const watermark = Date.parse(state.syncedUpTo || state.lastSyncAt);
 		const pending = new Set(state.pendingImportIds);
 		const startedAt = new Date().toISOString();
 		const list = await this.client.listRecentTranscriptions(50);
+		if (!current()) return;
 
 		const fresh = list.transcriptions.filter((t) => {
 			if (t.status !== "completed") {
@@ -274,8 +355,9 @@ export default class SolScribePlugin extends Plugin {
 		let imported = 0;
 		let failed = 0;
 		for (const transcription of fresh) {
+			if (!current()) return;
 			try {
-				await this.importer.importTranscription(transcription);
+				await this.importer.importTranscription(transcription, current);
 				pending.delete(transcription.id);
 				imported++;
 			} catch {
@@ -284,6 +366,7 @@ export default class SolScribePlugin extends Plugin {
 				failed++;
 			}
 		}
+		if (!current()) return;
 		if (failed > 0) {
 			console.error(`SolScribe: ${failed} auto-sync import(s) failed and will be retried`);
 		}

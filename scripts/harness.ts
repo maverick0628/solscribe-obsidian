@@ -11,7 +11,7 @@
 import { App } from "obsidian";
 import { setRequestUrlMock, type RequestUrlParam } from "./obsidian-stub";
 import SolScribePlugin from "../src/main";
-import { SolScribeClient } from "../src/api";
+import { parseEndpoint, SolScribeClient } from "../src/api";
 import { writeDigestNote } from "../src/digest";
 import { TranscriptImporter } from "../src/importer";
 import { REPORT_UNAVAILABLE, type TranscriptionSummary } from "../src/types";
@@ -31,6 +31,7 @@ async function checkImportNameCollisions(): Promise<void> {
 	const client = new SolScribeClient(() => ({
 		serverUrl: "",
 		apiKey: "",
+		httpConsentOrigin: "",
 	}));
 	const exportFor = (id: string): string => `---\nsource_id: ${id}\n---\n\nSynthetic transcript ${id}\n`;
 	client.exportMarkdown = async (id) => exportFor(id);
@@ -84,6 +85,8 @@ function syntheticTranscript(id: string): TranscriptionSummary {
 function syntheticPlugin(app = new App()): SolScribePlugin {
 	const plugin = new SolScribePlugin(app, { id: "solscribe" });
 	plugin.settings.autoSyncEnabled = true;
+	plugin.settings.serverUrl = "https://synthetic.example.invalid";
+	plugin.settings.apiKey = "synthetic-read-key";
 	plugin.settings.noteContent = "transcript";
 	plugin.client.exportMarkdown = async (id) => `---\nsource_id: ${id}\n---\nSynthetic body ${id}\n`;
 	return plugin;
@@ -442,54 +445,138 @@ async function checkSecureConnections(): Promise<void> {
 	const requests: RequestUrlParam[] = [];
 	const plugin = new SolScribePlugin(new App(), { id: "solscribe" });
 	const key = "synthetic-read-key";
-	await plugin.saveData({
-		settings: { serverUrl: "solscribe.example.invalid:8443/proxy/", apiKey: key, allowSelfSignedCerts: true },
-		state: { syncedUpTo: "2026-12-29T18:00:00Z", pendingImportIds: ["synthetic-id"] },
-	});
-	await plugin.loadPluginData();
+	const origin = "http://solscribe.example.invalid:8443";
+	const state = { syncedUpTo: "2026-12-29T18:00:00Z", pendingImportIds: ["synthetic-id"], lastSyncAt: "2026-12-29T19:00:00Z", lastDigestAutoPullDate: "2026-12-28" };
+	const denied = async (): Promise<string> => {
+		const before = requests.length;
+		let message = "";
+		try { await plugin.client.health(); } catch (error) { message = String(error); }
+		if (!message || requests.length !== before) fail("blocked endpoint reached transport");
+		return message;
+	};
 	setRequestUrlMock(async (param) => {
 		requests.push(param);
 		return { status: 200, text: '{"status":"ok","version":"synthetic"}' };
 	});
 	try {
+		await plugin.saveConnection("solscribe.example.invalid:8443/proxy/", key);
 		await plugin.client.health();
 		if (requests[0]?.url !== "https://solscribe.example.invalid:8443/proxy/api/v1/health" ||
-			requests[0]?.headers?.["X-API-Key"] !== key) fail("scheme-less URL must use authenticated HTTPS");
-		await plugin.savePluginData();
-		const saved = await plugin.loadData() as { settings: Record<string, unknown> };
-		if ("allowSelfSignedCerts" in saved.settings || saved.settings.apiKey !== key || plugin.state.syncedUpTo !== "2026-12-29T18:00:00Z" || plugin.state.pendingImportIds[0] !== "synthetic-id") fail("retire legacy bypass while preserving credentials and sync state");
-		pass("HTTPS default, reverse proxy path, and legacy migration preserve settings safely");
+			requests[0]?.headers?.["X-API-Key"] !== key) fail("new scheme-less URL must default to authenticated HTTPS");
+		if (parseEndpoint("[::1]:8443").url !== "https://[::1]:8443") fail("IPv6 server address must work");
+		pass("new bare host, reverse proxy path and IPv6 default to HTTPS");
+
+		await plugin.saveConnection(origin + "/proxy", key);
+		if (!(await denied()).includes("Allow HTTP")) fail("explicit HTTP must request origin consent");
+		await plugin.setHttpConsent(origin, true);
+		await plugin.client.health();
+		if (requests.at(-1)?.url !== origin + "/proxy/api/v1/health") fail("explicit consent must allow HTTP");
+		await plugin.saveConnection(origin + "/other", key);
+		if (plugin.settings.httpConsentOrigin !== origin) fail("same-origin path change must retain consent");
+		await plugin.client.health();
+		await plugin.saveConnection("http://solscribe.example.invalid:8444", key);
+		await denied();
+		if (plugin.settings.httpConsentOrigin) fail("changed port must clear consent");
+		await plugin.saveConnection("http://other.example.invalid", key);
+		await denied();
+		if (parseEndpoint("http://SOLSCRIBE.EXAMPLE.INVALID:80").origin !== "http://solscribe.example.invalid") fail("normalize equivalent HTTP origins");
+		pass("HTTP opt-in works only for the explicitly approved origin; changed host or port blocks");
+
+		for (const [input, expectedUrl, consent, warning] of [
+			[origin + "/proxy", origin + "/proxy", origin, false],
+			["solscribe.example.invalid:8443/proxy", origin + "/proxy", "", false],
+			["https://solscribe.example.invalid:8443", "https://solscribe.example.invalid:8443", "", true],
+		] as const) {
+			await plugin.saveData({ settings: { serverUrl: input, apiKey: key, allowSelfSignedCerts: true }, state });
+			await plugin.loadPluginData();
+			const saved = await plugin.loadData() as { settings: Record<string, unknown> };
+			if ("allowSelfSignedCerts" in saved.settings || saved.settings.httpConsentOrigin !== consent ||
+				plugin.settings.serverUrl !== expectedUrl || plugin.settings.apiKey !== key ||
+				plugin.settings.tlsMigrationWarning !== warning || JSON.stringify(plugin.state) !== JSON.stringify({...plugin.state, ...state})) fail("legacy endpoint/consent/state migration incorrect");
+			await plugin.loadPluginData();
+			if (plugin.settings.httpConsentOrigin !== consent) fail("consent changed after reload");
+			if (input.startsWith("http://")) await plugin.client.health();
+			else if (!input.startsWith("https://")) await denied();
+			else {
+				await plugin.testSavedConnection();
+				if (plugin.settings.tlsMigrationWarning) fail("verified HTTPS test must clear migration warning");
+			}
+		}
+		pass("legacy explicit HTTP remains usable, bare HTTP pauses once, HTTPS bypass warning persists until verified");
+
+		await plugin.saveData({ settings: { serverUrl: "solscribe.example.invalid:8443", apiKey: key, autoSyncEnabled: true, autoPullDigest: true, digestPullHour: 0 }, state });
+		await plugin.loadPluginData();
+		const beforeState = JSON.stringify(plugin.state);
+		const beforeCalls = requests.length;
+		await autoSync(plugin);
+		await (plugin as unknown as { maybeAutoPullDigest(): Promise<void> }).maybeAutoPullDigest();
+		try { await plugin.testSavedConnection(); } catch { /* expected: consent required */ }
+		if (requests.length !== beforeCalls || JSON.stringify(plugin.state) !== beforeState) fail("blocked HTTP must not poll, test or mutate sync/digest state");
+		await plugin.setHttpConsent(origin, true);
+		await plugin.saveConnection("https://solscribe.example.invalid:8443", key);
+		if (JSON.stringify(plugin.state) !== beforeState || plugin.settings.httpConsentOrigin) fail("same-endpoint scheme switch must preserve progress and clear HTTP consent");
+		pass("blocked background jobs preserve sync/digest progress and a scheme-only migration retains progress");
 
 		for (const invalid of [
-			"http://solscribe.example.invalid:8080", "ftp://solscribe.example.invalid",
-			"https://user:password@solscribe.example.invalid", "https://@solscribe.example.invalid", "https://solscribe.example.invalid?foo=bar",
+			"ftp://solscribe.example.invalid", "http:/host", "https:host", "https://user:password@solscribe.example.invalid",
+			"https://@solscribe.example.invalid", "https://solscribe.example.invalid?foo=bar",
 			"https://solscribe.example.invalid#fragment", "//solscribe.example.invalid", "https://", "https://solscribe.example.invalid\\other",
 		]) {
+			const oldAddress = plugin.settings.serverUrl;
+			let error = false;
+			try { await plugin.saveConnection(invalid, key); } catch { error = true; }
+			if (!error || plugin.settings.serverUrl !== oldAddress) fail("invalid draft must never save");
 			plugin.settings.serverUrl = invalid;
-			const before = requests.length;
-			let denied = false;
-			try { await plugin.client.health(); } catch { denied = true; }
-			if (!denied || requests.length !== before) fail("invalid or insecure URL must fail before the API key is sent");
+			await denied();
+			plugin.settings.serverUrl = oldAddress;
 		}
-		pass("HTTP, non-HTTPS schemes, credentials, query, fragment and malformed URLs never reach transport");
+		pass("malformed or credential-bearing addresses cannot save or reach transport");
 
-		plugin.settings.serverUrl = "https://solscribe.example.invalid:8443";
-		let attempts = 0;
-		setRequestUrlMock(async () => {
-			attempts++;
-			throw new Error("net::ERR_CERT_AUTHORITY_INVALID");
-		});
-		let message = "";
-		try { await plugin.client.health(); } catch (error) { message = String(error); }
-		if (attempts !== 1 || !message.includes("certificate") || !message.includes("trust")) fail("certificate failure must be actionable, with no insecure fallback");
-		pass("certificate rejection stops after one attempt; no certificate bypass or retry");
+		await plugin.saveConnection("https://solscribe.example.invalid:8443", key);
+		for (const [failure, expected] of [
+			["net::ERR_CERT_AUTHORITY_INVALID", "certificate verification failed"],
+			["net::ERR_SSL_PROTOCOL_ERROR", "did not answer with HTTPS"],
+			["getaddrinfo ENOTFOUND certs.lan", "ENOTFOUND"],
+			["ECONNREFUSED", "ECONNREFUSED"],
+		]) {
+			let attempts = 0;
+			setRequestUrlMock(async () => { attempts++; throw new Error(failure); });
+			let message = "";
+			try { await plugin.client.health(); } catch (error) { message = String(error); }
+			if (attempts !== 1 || !message.includes(expected!) || message.includes(key)) fail("TLS/network errors must be actionable with no insecure fallback or leaked key");
+		}
+		pass("certificate, HTTP-only, DNS and refused-connection failures are distinct, without retry");
 	} finally {
 		setRequestUrlMock();
 	}
 }
 
+async function checkConnectionChangeDuringImport(): Promise<void> {
+	const app = new App();
+	const plugin = syntheticPlugin(app);
+	plugin.settings.noteContent = "both";
+	const url = "http://synthetic.example.invalid";
+	await plugin.saveConnection(url, "synthetic-key");
+	await plugin.setHttpConsent(url, true);
+	plugin.state.syncedUpTo = "2026-12-19T12:00:00Z";
+	plugin.state.pendingImportIds = ["revocation"];
+	const before = JSON.stringify(plugin.state);
+	const item = syntheticTranscript("revocation");
+	plugin.client.listRecentTranscriptions = async () => ({ transcriptions: [item], total: 1, page: 1, limit: 50, total_pages: 1 });
+	let exports = 0;
+	plugin.client.getReport = async () => {
+		await plugin.setHttpConsent(url, false);
+		return { id: "synthetic-report", transcription_id: item.id, summary: "Synthetic summary", key_points: [], decisions: [], follow_ups: [], llm_model: "test", generated_at: "2026-12-19T17:31:00Z" };
+	};
+	plugin.client.exportMarkdown = async () => { exports++; return "unexpected"; };
+	await autoSync(plugin);
+	if (exports !== 0 || app.vault.files.size !== 0 || JSON.stringify(plugin.state) !== before) fail("revoking consent mid-import must not send more requests, write a note or consume sync progress");
+	pass("revoking HTTP consent mid-import stops the second request and leaves sync state intact");
+}
+
 async function main(): Promise<void> {
 	await checkSecureConnections();
+	await checkConnectionChangeDuringImport();
 	await checkImportNameCollisions();
 	await checkSyncTimestampOffsets();
 	await checkSyncRetries();
@@ -519,7 +606,7 @@ async function main(): Promise<void> {
 	const plugin = new SolScribePlugin(app as never, { id: "solscribe" } as never);
 	let noteContent = "summary";
 	await plugin.saveData({
-		settings: { serverUrl, apiKey, synthesizeReflection: false, noteContent },
+		settings: { serverUrl: parseEndpoint(serverUrl).url, httpConsentOrigin: parseEndpoint(serverUrl).insecure ? parseEndpoint(serverUrl).origin : "", apiKey, synthesizeReflection: false, noteContent },
 		state: {},
 	});
 	await plugin.onload();

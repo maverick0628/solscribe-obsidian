@@ -19,9 +19,11 @@ Not yet in the community plugin directory. Until then:
 
 ## Setup
 
-In the plugin settings, enter the HTTPS server URL (e.g. https://solscribe.local:8443) and a read-scope API key, then hit **Test** to confirm the connection. A URL without a scheme defaults to HTTPS. Explicit HTTP is rejected before the API key is sent.
+In the plugin settings, enter your SolScribe server address and read-scope API key, select **Save**, then use **Test** to confirm the connection. A new address without a scheme defaults to HTTPS (e.g. https://solscribe.local:8443).
 
-**Certificate verification is required on desktop and mobile.** Configure an HTTPS reverse proxy or a certificate issued by a CA that your device and Obsidian trust, whose name matches the server URL. If you used the old self-signed certificate bypass in 0.2.1, that setting is retired; existing settings and imported notes are kept, but the connection will fail until trusted HTTPS is available. Do not disable certificate checks or switch to HTTP. Use the final HTTPS API endpoint, not a URL that redirects to HTTP or another host. After configuring the certificate, test the connection again.
+**Self-hosted HTTP is supported.** For a server that only provides HTTP, enter its explicit http:// address, save it, and enable **Allow HTTP for [server origin]**. HTTP is unencrypted: anyone on the network path can read the key or transcripts and alter the responses. Use it only on a trusted LAN or VPN; HTTPS is recommended. Consent applies to the exact scheme, hostname and port, is cleared on an origin change, and can sync with the plugin's settings. Never use the same unencrypted server address on an untrusted network. Use the final server URL; Obsidian manages redirects and the plugin cannot guarantee that a redirected request will not carry the key to its destination. Avoid redirects, especially to a different host or to HTTP.
+
+**Upgrading from 0.2.1:** existing explicit HTTP addresses keep working and display the HTTP warning. Older saved addresses without a scheme meant HTTP; they retain that address and pause until you approve its HTTP origin in settings. Saved credentials, sync watermark, pending imports and imported notes are preserved. HTTPS certificate verification is required. If you previously enabled the desktop self-signed certificate bypass, configure a certificate that your device and Obsidian trust, with a hostname matching the server URL, then test the connection. The bypass is retired; the setting displays a warning until a verified HTTPS test succeeds. Mobile support for private CAs or cleartext requests depends on the device and Obsidian's network policy.
 
 **Network use:** the plugin contacts the SolScribe server URL you configure to authenticate and retrieve transcripts, reports and digests; auto-sync and digest polling are opt-in. Imported notes are written through Obsidian's Vault API.
 
@@ -58,7 +60,7 @@ npm run build        # strict tsc + esbuild → main.js
 npm run typecheck    # src plus the harness
 npm run harness      # headless smoke test against a live server
 npm run harness -- --synthetic   # the offline checks only; CI runs these
-npm run harness:tls             # loopback certificate tests (requires OpenSSL)
+npm run harness:tls             # loopback HTTP and certificate tests (requires OpenSSL)
 ```
 
 The harness bundles the plugin with an in-memory Obsidian stub and exercises both commands against a real SolScribe instance:
@@ -66,6 +68,8 @@ The harness bundles the plugin with an in-memory Obsidian stub and exercises bot
 ```bash
 SOLSCRIBE_URL=https://your-server:8443 SOLSCRIBE_API_KEY=hxs_... npm run harness
 ```
+
+The harness defaults a bare server address to HTTPS. Provide the explicit HTTP URL to test a trusted self-hosted HTTP server; the test is authorized to send its supplied key there. For private CA certificates, configure Node trust using NODE_EXTRA_CA_CERTS for the harness process.
 
 If the server's LLM backend is down, `scripts/harness-nollm.ts` covers every write path that doesn't need a summary. Its build-and-run command is in the file header.
 

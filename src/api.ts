@@ -9,41 +9,50 @@ import type {
 export interface ClientConfig {
 	serverUrl: string;
 	apiKey: string;
+	httpConsentOrigin: string;
+}
+
+export interface ServerEndpoint {
+	url: string;
+	baseUrl: string;
+	origin: string;
+	insecure: boolean;
+}
+
+/** New input defaults to HTTPS; legacy migration explicitly chooses HTTP. */
+export function parseEndpoint(input: string, defaultScheme: "https" | "http" = "https"): ServerEndpoint {
+	const raw = input.trim();
+	if (!raw) throw new Error("SolScribe server URL is not configured.");
+	const invalid = "Enter a valid HTTP or HTTPS server URL without credentials, query, or fragment.";
+	if (/[\s\u0000-\u001f\u007f\\?#]/.test(raw) || raw.startsWith("/") ||
+		(/^https?:/i.test(raw) && !/^https?:\/\//i.test(raw))) throw new Error(invalid);
+	const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : defaultScheme + "://" + raw;
+	if (!/^https?:\/\/[^/]/i.test(candidate) || /^https?:\/\/[^/]*@/i.test(candidate)) throw new Error(invalid);
+	let url: URL;
+	try { url = new URL(candidate); } catch { throw new Error(invalid); }
+	if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) throw new Error(invalid);
+	const address = url.origin + url.pathname.replace(/\/+$/, "");
+	return { url: address, baseUrl: address + "/api/v1", origin: url.origin, insecure: url.protocol === "http:" };
 }
 
 /**
- * Use Obsidian's native requestUrl on desktop and mobile. The configured
- * endpoint must use HTTPS; there is no certificate-verification bypass.
+ * Use Obsidian's native requestUrl on desktop and mobile. HTTPS is verified;
+ * explicit HTTP is permitted only for an origin the user has accepted.
  */
 export class SolScribeClient {
 	constructor(private readonly config: () => ClientConfig) {}
 
-	private baseUrl(): string {
-		const raw = this.config().serverUrl.trim();
-		if (raw === "") {
-			throw new Error("SolScribe server URL is not configured.");
+	private endpoint(config: ClientConfig): ServerEndpoint {
+		const endpoint = parseEndpoint(config.serverUrl);
+		if (endpoint.insecure && config.httpConsentOrigin !== endpoint.origin) {
+			throw new Error("HTTP sends your API key and transcripts unencrypted. Allow HTTP for this server in SolScribe settings, or configure HTTPS.");
 		}
-		const invalid = "Enter a valid HTTPS server URL without credentials, query, or fragment.";
-		if (/[\s\u0000-\u001f\u007f\\?#]/.test(raw) || raw.startsWith("/")) {
-			throw new Error(invalid);
-		}
-		if (/^http:\/\//i.test(raw)) {
-			throw new Error("HTTP is not supported: it would send your API key unencrypted. Configure HTTPS on your SolScribe server.");
-		}
-		const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw;
-		if (!/^https:\/\/[^/]/i.test(candidate) || /^https:\/\/[^/]*@/i.test(candidate)) {
-			throw new Error(invalid);
-		}
-		let url: URL;
-		try {
-			url = new URL(candidate);
-		} catch {
-			throw new Error(invalid);
-		}
-		if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
-			throw new Error(invalid);
-		}
-		return url.origin + url.pathname.replace(/\/+$/, "") + "/api/v1";
+		if (!config.apiKey.trim()) throw new Error("SolScribe API key is not configured.");
+		return endpoint;
+	}
+
+	isConnectionReady(): boolean {
+		try { this.endpoint(this.config()); return true; } catch { return false; }
 	}
 
 	private async fetchRaw(url: string, key: string): Promise<{ status: number; text: string }> {
@@ -56,19 +65,20 @@ export class SolScribeClient {
 			});
 		} catch (error) {
 			const detail = error instanceof Error ? error.message : String(error);
-			if (/cert(?:ificate)?|self.signed|unable.to.verify/i.test(detail)) {
+			if (/ERR_(?:TLS_)?CERT_|CERT_(?:HAS_EXPIRED|AUTHORITY_INVALID|COMMON_NAME_INVALID)|SELF_SIGNED_CERT|self.signed certificate|certificate has expired|certificate is not yet valid|hostname\/IP does not match certificate|unable to verify (?:the )?(?:first|leaf) certificate|unable to get local issuer certificate/i.test(detail)) {
 				throw new Error("TLS certificate verification failed. Configure a certificate your device trusts, with a hostname matching the server URL, then test again.");
+			}
+			if (/ERR_SSL_PROTOCOL_ERROR|wrong version number|EPROTO/i.test(detail) && url.startsWith("https://")) {
+				throw new Error("The server did not answer with HTTPS. If it only supports HTTP, enter http:// explicitly and allow HTTP in SolScribe settings.");
 			}
 			throw error;
 		}
 	}
 
 	private async request(path: string): Promise<string> {
-		const key = this.config().apiKey.trim();
-		if (key === "") {
-			throw new Error("SolScribe API key is not configured.");
-		}
-		const resp = await this.fetchRaw(this.baseUrl() + path, key);
+		const config = this.config();
+		const endpoint = this.endpoint(config);
+		const resp = await this.fetchRaw(endpoint.baseUrl + path, config.apiKey.trim());
 		if (resp.status < 200 || resp.status >= 300) {
 			let detail = `HTTP ${resp.status}`;
 			try {
@@ -141,7 +151,12 @@ export class SolScribeClient {
 	 * so a 1-item list call proves the key actually authenticates.
 	 */
 	async testConnection(): Promise<string> {
+		const initial = this.config();
 		const health = await this.health();
+		const current = this.config();
+		if (current.serverUrl !== initial.serverUrl || current.apiKey !== initial.apiKey || current.httpConsentOrigin !== initial.httpConsentOrigin) {
+			throw new Error("Connection settings changed during the test. Save and test again.");
+		}
 		await this.listRecentTranscriptions(1, 1);
 		return health.version;
 	}
