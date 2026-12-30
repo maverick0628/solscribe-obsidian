@@ -6,8 +6,6 @@ export type NoteContent = "summary" | "transcript" | "both";
 export interface SolScribeSettings {
 	serverUrl: string;
 	apiKey: string;
-	/** Desktop only: accept a self-signed TLS certificate on the server. */
-	allowSelfSignedCerts: boolean;
 	/** Vault folder for imported transcript notes. */
 	transcriptFolder: string;
 	/**
@@ -41,7 +39,6 @@ export interface SolScribeSettings {
 export const DEFAULT_SETTINGS: SolScribeSettings = {
 	serverUrl: "",
 	apiKey: "",
-	allowSelfSignedCerts: false,
 	transcriptFolder: "SolScribe/Transcripts",
 	noteContent: "summary",
 	digestFolder: "SolScribe/Digests",
@@ -81,7 +78,7 @@ export class SolScribeSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Server URL")
 			.setDesc(
-				"Base URL of your SolScribe server, e.g. https://solscribe.local:8443",
+				"HTTPS server URL (e.g. https://solscribe.local:8443). HTTPS is assumed if no scheme is entered; HTTP is rejected to protect your API key.",
 			)
 			.addText((text) =>
 				text
@@ -98,7 +95,7 @@ export class SolScribeSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("API key")
-			.setDesc("SolScribe API key (Settings → API Keys in the web app).")
+			.setDesc("Read-scope SolScribe API key (Settings → API Keys in the web app).")
 			.addText((text) => {
 				text.inputEl.type = "password";
 				text
@@ -111,18 +108,8 @@ export class SolScribeSettingTab extends PluginSettingTab {
 			});
 
 		new Setting(containerEl)
-			.setName("Trust self-signed certificates")
-			.setDesc(
-				"Desktop only: accept the server's self-signed TLS certificate (typical for LAN self-hosted instances). Leave off for servers with real certificates.",
-			)
-			.addToggle((toggle) =>
-				toggle
-					.setValue(this.plugin.settings.allowSelfSignedCerts)
-					.onChange(async (value) => {
-						this.plugin.settings.allowSelfSignedCerts = value;
-						await this.plugin.savePluginData();
-					}),
-			);
+			.setName("Certificate verification")
+			.setDesc("Required on desktop and mobile. Use a certificate trusted by this device and matching the server hostname. If upgrading from the old self-signed bypass, configure trusted TLS before testing.");
 
 		new Setting(containerEl)
 			.setName("Test connection")

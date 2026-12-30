@@ -9,6 +9,7 @@
  * badges, links to imported transcripts).
  */
 import { App } from "obsidian";
+import { setRequestUrlMock, type RequestUrlParam } from "./obsidian-stub";
 import SolScribePlugin from "../src/main";
 import { SolScribeClient } from "../src/api";
 import { writeDigestNote } from "../src/digest";
@@ -30,7 +31,6 @@ async function checkImportNameCollisions(): Promise<void> {
 	const client = new SolScribeClient(() => ({
 		serverUrl: "",
 		apiKey: "",
-		allowSelfSignedCerts: false,
 	}));
 	const exportFor = (id: string): string => `---\nsource_id: ${id}\n---\n\nSynthetic transcript ${id}\n`;
 	client.exportMarkdown = async (id) => exportFor(id);
@@ -438,7 +438,58 @@ async function checkQuietLogs(): Promise<void> {
 	pass("error logs never carry a note path or title");
 }
 
+async function checkSecureConnections(): Promise<void> {
+	const requests: RequestUrlParam[] = [];
+	const plugin = new SolScribePlugin(new App(), { id: "solscribe" });
+	const key = "synthetic-read-key";
+	await plugin.saveData({
+		settings: { serverUrl: "solscribe.example.invalid:8443/proxy/", apiKey: key, allowSelfSignedCerts: true },
+		state: { syncedUpTo: "2026-12-29T18:00:00Z", pendingImportIds: ["synthetic-id"] },
+	});
+	await plugin.loadPluginData();
+	setRequestUrlMock(async (param) => {
+		requests.push(param);
+		return { status: 200, text: '{"status":"ok","version":"synthetic"}' };
+	});
+	try {
+		await plugin.client.health();
+		if (requests[0]?.url !== "https://solscribe.example.invalid:8443/proxy/api/v1/health" ||
+			requests[0]?.headers?.["X-API-Key"] !== key) fail("scheme-less URL must use authenticated HTTPS");
+		await plugin.savePluginData();
+		const saved = await plugin.loadData() as { settings: Record<string, unknown> };
+		if ("allowSelfSignedCerts" in saved.settings || saved.settings.apiKey !== key || plugin.state.syncedUpTo !== "2026-12-29T18:00:00Z" || plugin.state.pendingImportIds[0] !== "synthetic-id") fail("retire legacy bypass while preserving credentials and sync state");
+		pass("HTTPS default, reverse proxy path, and legacy migration preserve settings safely");
+
+		for (const invalid of [
+			"http://solscribe.example.invalid:8080", "ftp://solscribe.example.invalid",
+			"https://user:password@solscribe.example.invalid", "https://@solscribe.example.invalid", "https://solscribe.example.invalid?foo=bar",
+			"https://solscribe.example.invalid#fragment", "//solscribe.example.invalid", "https://", "https://solscribe.example.invalid\\other",
+		]) {
+			plugin.settings.serverUrl = invalid;
+			const before = requests.length;
+			let denied = false;
+			try { await plugin.client.health(); } catch { denied = true; }
+			if (!denied || requests.length !== before) fail("invalid or insecure URL must fail before the API key is sent");
+		}
+		pass("HTTP, non-HTTPS schemes, credentials, query, fragment and malformed URLs never reach transport");
+
+		plugin.settings.serverUrl = "https://solscribe.example.invalid:8443";
+		let attempts = 0;
+		setRequestUrlMock(async () => {
+			attempts++;
+			throw new Error("net::ERR_CERT_AUTHORITY_INVALID");
+		});
+		let message = "";
+		try { await plugin.client.health(); } catch (error) { message = String(error); }
+		if (attempts !== 1 || !message.includes("certificate") || !message.includes("trust")) fail("certificate failure must be actionable, with no insecure fallback");
+		pass("certificate rejection stops after one attempt; no certificate bypass or retry");
+	} finally {
+		setRequestUrlMock();
+	}
+}
+
 async function main(): Promise<void> {
+	await checkSecureConnections();
 	await checkImportNameCollisions();
 	await checkSyncTimestampOffsets();
 	await checkSyncRetries();

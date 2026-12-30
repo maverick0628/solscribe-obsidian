@@ -258,7 +258,15 @@ export interface RequestUrlResponse {
 	text: string;
 }
 
+let mockRequestUrl: ((param: RequestUrlParam) => Promise<RequestUrlResponse>) | undefined;
+
+// Synthetic tests can observe the real plugin transport boundary without network access.
+export function setRequestUrlMock(mock?: (param: RequestUrlParam) => Promise<RequestUrlResponse>): void {
+	mockRequestUrl = mock;
+}
+
 export function requestUrl(param: RequestUrlParam): Promise<RequestUrlResponse> {
+	if (mockRequestUrl) return mockRequestUrl(param);
 	return new Promise((resolve, reject) => {
 		const url = new URL(param.url);
 		const isHttps = url.protocol === "https:";
@@ -268,8 +276,7 @@ export function requestUrl(param: RequestUrlParam): Promise<RequestUrlResponse> 
 			{
 				method: param.method ?? "GET",
 				headers: param.headers ?? {},
-				// Obsidian's requestUrl tolerates self-signed certs; mirror that.
-				...(isHttps ? { rejectUnauthorized: false } : {}),
+				// Node verifies HTTPS certificates by default, like the plugin expects.
 			},
 			(res) => {
 				const chunks: Buffer[] = [];

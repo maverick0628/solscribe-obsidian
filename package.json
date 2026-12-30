@@ -8,7 +8,8 @@
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc --noEmit && node esbuild.config.mjs production",
 		"typecheck": "tsc --noEmit && tsc --noEmit -p scripts/tsconfig.json",
-		"harness": "esbuild scripts/harness.ts --bundle --platform=node --format=cjs --alias:obsidian=./scripts/obsidian-stub.ts --outfile=.harness.js --log-level=warning && node .harness.js"
+		"harness": "esbuild scripts/harness.ts --bundle --platform=node --format=cjs --alias:obsidian=./scripts/obsidian-stub.ts --outfile=.harness.js --log-level=warning && node .harness.js",
+		"harness:tls": "sh scripts/test-tls.sh"
 	},
 	"keywords": [
 		"obsidian",

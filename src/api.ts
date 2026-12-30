@@ -1,4 +1,4 @@
-import { Platform, requestUrl } from "obsidian";
+import { requestUrl } from "obsidian";
 import type {
 	Digest,
 	HealthResponse,
@@ -9,116 +9,58 @@ import type {
 export interface ClientConfig {
 	serverUrl: string;
 	apiKey: string;
-	/** Desktop only: accept a self-signed TLS certificate on the server. */
-	allowSelfSignedCerts: boolean;
-}
-
-interface SimpleResponse {
-	status: number;
-	text: string;
-}
-
-/** Minimal shape of node:https we use — typed by hand, no @types/node in src. */
-interface NodeHttps {
-	request(
-		url: string,
-		options: {
-			method: string;
-			headers: Record<string, string>;
-			rejectUnauthorized: boolean;
-		},
-		callback: (res: {
-			statusCode?: number;
-			setEncoding(encoding: string): void;
-			on(event: "data", fn: (chunk: string) => void): void;
-			on(event: "end", fn: () => void): void;
-		}) => void,
-	): {
-		on(event: "error", fn: (err: Error) => void): void;
-		end(): void;
-	};
 }
 
 /**
- * node:https, available in Obsidian's desktop (Electron) renderer only.
- * Returns null on mobile or if require is unavailable.
- */
-function getNodeHttps(): NodeHttps | null {
-	const holder = globalThis as { require?: (mod: string) => unknown };
-	if (typeof holder.require !== "function") {
-		return null;
-	}
-	try {
-		return holder.require("https") as NodeHttps;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * Requests via node:https with certificate verification disabled — the opt-in
- * path for self-hosted servers on self-signed TLS, which Obsidian's own
- * requestUrl rejects (net::ERR_CERT_AUTHORITY_INVALID).
- */
-function nodeRequest(
-	https: NodeHttps,
-	url: string,
-	headers: Record<string, string>,
-): Promise<SimpleResponse> {
-	return new Promise((resolve, reject) => {
-		const req = https.request(
-			url,
-			{ method: "GET", headers, rejectUnauthorized: false },
-			(res) => {
-				res.setEncoding("utf8");
-				let text = "";
-				res.on("data", (chunk) => {
-					text += chunk;
-				});
-				res.on("end", () => {
-					resolve({ status: res.statusCode ?? 0, text });
-				});
-			},
-		);
-		req.on("error", reject);
-		req.end();
-	});
-}
-
-/**
- * Thin client for the SolScribe REST API. Uses Obsidian's requestUrl (CORS-
- * free) by default; with "trust self-signed certificates" enabled on desktop,
- * https:// requests go through node:https so a self-signed LAN server works.
+ * Use Obsidian's native requestUrl on desktop and mobile. The configured
+ * endpoint must use HTTPS; there is no certificate-verification bypass.
  */
 export class SolScribeClient {
 	constructor(private readonly config: () => ClientConfig) {}
 
 	private baseUrl(): string {
-		const raw = this.config().serverUrl.trim().replace(/\/+$/, "");
+		const raw = this.config().serverUrl.trim();
 		if (raw === "") {
 			throw new Error("SolScribe server URL is not configured.");
 		}
-		const url = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
-		return `${url}/api/v1`;
+		const invalid = "Enter a valid HTTPS server URL without credentials, query, or fragment.";
+		if (/[\s\u0000-\u001f\u007f\\?#]/.test(raw) || raw.startsWith("/")) {
+			throw new Error(invalid);
+		}
+		if (/^http:\/\//i.test(raw)) {
+			throw new Error("HTTP is not supported: it would send your API key unencrypted. Configure HTTPS on your SolScribe server.");
+		}
+		const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw;
+		if (!/^https:\/\/[^/]/i.test(candidate) || /^https:\/\/[^/]*@/i.test(candidate)) {
+			throw new Error(invalid);
+		}
+		let url: URL;
+		try {
+			url = new URL(candidate);
+		} catch {
+			throw new Error(invalid);
+		}
+		if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
+			throw new Error(invalid);
+		}
+		return url.origin + url.pathname.replace(/\/+$/, "") + "/api/v1";
 	}
 
-	private async fetchRaw(url: string, key: string): Promise<SimpleResponse> {
-		if (
-			this.config().allowSelfSignedCerts &&
-			Platform.isDesktopApp &&
-			url.startsWith("https://")
-		) {
-			const https = getNodeHttps();
-			if (https !== null) {
-				return nodeRequest(https, url, { "X-API-Key": key });
+	private async fetchRaw(url: string, key: string): Promise<{ status: number; text: string }> {
+		try {
+			return await requestUrl({
+				url,
+				method: "GET",
+				headers: { "X-API-Key": key },
+				throw: false,
+			});
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			if (/cert(?:ificate)?|self.signed|unable.to.verify/i.test(detail)) {
+				throw new Error("TLS certificate verification failed. Configure a certificate your device trusts, with a hostname matching the server URL, then test again.");
 			}
+			throw error;
 		}
-		return requestUrl({
-			url,
-			method: "GET",
-			headers: { "X-API-Key": key },
-			throw: false,
-		});
 	}
 
 	private async request(path: string): Promise<string> {
@@ -127,7 +69,7 @@ export class SolScribeClient {
 			throw new Error("SolScribe API key is not configured.");
 		}
 		const resp = await this.fetchRaw(this.baseUrl() + path, key);
-		if (resp.status >= 400) {
+		if (resp.status < 200 || resp.status >= 300) {
 			let detail = `HTTP ${resp.status}`;
 			try {
 				const body = JSON.parse(resp.text) as {

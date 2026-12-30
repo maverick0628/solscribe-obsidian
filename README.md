@@ -19,7 +19,11 @@ Not yet in the community plugin directory. Until then:
 
 ## Setup
 
-In the plugin settings, set the server URL (e.g. `https://solscribe.local:8443`) and your API key, then hit **Test** to confirm the connection. If your server uses a self-signed certificate (typical for LAN self-hosts), Obsidian rejects it (`net::ERR_CERT_AUTHORITY_INVALID`) — enable **Trust self-signed certificates** in the plugin settings. Desktop only; on mobile you need a real certificate.
+In the plugin settings, enter the HTTPS server URL (e.g. https://solscribe.local:8443) and a read-scope API key, then hit **Test** to confirm the connection. A URL without a scheme defaults to HTTPS. Explicit HTTP is rejected before the API key is sent.
+
+**Certificate verification is required on desktop and mobile.** Configure an HTTPS reverse proxy or a certificate issued by a CA that your device and Obsidian trust, whose name matches the server URL. If you used the old self-signed certificate bypass in 0.2.1, that setting is retired; existing settings and imported notes are kept, but the connection will fail until trusted HTTPS is available. Do not disable certificate checks or switch to HTTP. Use the final HTTPS API endpoint, not a URL that redirects to HTTP or another host. After configuring the certificate, test the connection again.
+
+**Network use:** the plugin contacts the SolScribe server URL you configure to authenticate and retrieve transcripts, reports and digests; auto-sync and digest polling are opt-in. Imported notes are written through Obsidian's Vault API.
 
 Everything else has sensible defaults: transcript folder, digest folder, minimum score, category filter and the automation toggles described below.
 
@@ -54,6 +58,7 @@ npm run build        # strict tsc + esbuild → main.js
 npm run typecheck    # src plus the harness
 npm run harness      # headless smoke test against a live server
 npm run harness -- --synthetic   # the offline checks only; CI runs these
+npm run harness:tls             # loopback certificate tests (requires OpenSSL)
 ```
 
 The harness bundles the plugin with an in-memory Obsidian stub and exercises both commands against a real SolScribe instance:

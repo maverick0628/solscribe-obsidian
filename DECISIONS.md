@@ -1,5 +1,9 @@
 # Decisions
 
+## 2026-12-30 — HTTPS with verified certificates on every platform
+
+Treat a scheme-less server address as HTTPS, reject HTTP and malformed or credential-bearing URLs before the API key reaches transport, and use Obsidian's native request API without a certificate bypass. Retire the saved desktop bypass, preserving the rest of the settings and sync watermark. The settings and README explain how to configure certificates trusted by the device. This deliberately stops connections to HTTP or untrusted self-signed servers until the server has trusted TLS. Synthetic tests cover migration, URL rejection and no insecure retry; disposable loopback TLS fixtures separately verify trusted, untrusted and hostname-mismatched certificates through the headless stub. Actual Obsidian desktop/mobile acceptance is a separate gate.
+
 ## 2026-12-29 — One transcript note at a time, and a memory of notes not yet indexed
 
 A manual import during an auto-sync could create the same note twice, because both looked for it before either wrote it. Transcript writes now queue; digest writes do not. Fetching stays parallel, since a first report can take many seconds. A queue alone is not enough: Obsidian indexes a new note a moment after it is created, so the importer remembers new notes until the index has them.

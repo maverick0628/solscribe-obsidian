@@ -49,7 +49,6 @@ export default class SolScribePlugin extends Plugin {
 	client: SolScribeClient = new SolScribeClient(() => ({
 		serverUrl: this.settings.serverUrl,
 		apiKey: this.settings.apiKey,
-		allowSelfSignedCerts: this.settings.allowSelfSignedCerts,
 	}));
 	private importer: TranscriptImporter = new TranscriptImporter(
 		this.app,
@@ -97,7 +96,13 @@ export default class SolScribePlugin extends Plugin {
 	async loadPluginData(): Promise<void> {
 		const raw: unknown = await this.loadData();
 		const data = (raw ?? {}) as Partial<PluginData>;
-		this.settings = { ...DEFAULT_SETTINGS, ...data.settings };
+		// 0.2.1 used a desktop TLS bypass. Drop it even if it was enabled;
+		// the native transport now always verifies the server certificate.
+		const { allowSelfSignedCerts, ...settings } = (data.settings ?? {}) as Partial<SolScribeSettings> & { allowSelfSignedCerts?: boolean };
+		this.settings = { ...DEFAULT_SETTINGS, ...settings };
+		if (allowSelfSignedCerts === true) {
+			new Notice("SolScribe: the old self-signed certificate bypass has been removed. Configure a trusted HTTPS certificate, then test the connection in settings.", 10000);
+		}
 		this.state = { ...DEFAULT_STATE, ...data.state };
 	}
 
