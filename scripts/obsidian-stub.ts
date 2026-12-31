@@ -72,8 +72,11 @@ export class Vault {
 	}
 
 	async process(file: TFile, fn: (data: string) => string): Promise<string> {
-		const content = fn(await this.read(file));
-		await this.modify(file, content);
+		// Atomic, as in Obsidian: nothing can change the file between read and write.
+		const current = this.files.get(file.path);
+		if (current === undefined) throw new Error(`No such file: ${file.path}`);
+		const content = fn(current);
+		this.files.set(file.path, content);
 		return content;
 	}
 

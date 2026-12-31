@@ -128,7 +128,7 @@ export class SolScribeSettingTab extends PluginSettingTab {
 			.setName("Certificate verification")
 			.setDesc(this.plugin.settings.tlsMigrationWarning && !endpoint?.insecure
 				? "The old certificate bypass was removed. Configure a certificate trusted by your device and matching the hostname, then use Test connection. This warning remains until a verified HTTPS test succeeds."
-				: "HTTPS requires a certificate trusted by the device and matching the server hostname. Untrusted certificates are never bypassed.");
+				: "HTTPS requires a certificate trusted by the device and matching the server hostname. Untrusted certificates are never bypassed, including the one a new SolScribe server makes for itself. The README lists the ways to connect.");
 
 		new Setting(containerEl)
 			.setName("Test connection")

@@ -441,6 +441,41 @@ async function checkQuietLogs(): Promise<void> {
 	pass("error logs never carry a note path or title");
 }
 
+async function checkDailyNoteDigest(): Promise<void> {
+	const app = new App();
+	const path = "2026-12-29.md";
+	await app.vault.create(path, "Morning notes\n");
+	const digest = {
+		date: "2026-12-29", generated_at: "2026-12-29T23:00:00Z",
+		transcription_count: 0, total_duration_seconds: 0, items: [],
+	};
+	const options = { digestFolder: "Digests", categoryFilter: "", appendToDailyNote: true };
+	for (const typed of ["typed during the first pull", "typed during the second pull"]) {
+		const pull = writeDigestNote(app, { ...digest, reflection: `Reflection before ${typed}` }, options);
+		app.vault.files.set(path, `${app.vault.files.get(path) ?? ""}${typed}\n`);
+		const { mode } = await pull;
+		const note = app.vault.files.get(path) ?? "";
+		if (mode !== "daily-note" || !note.startsWith("Morning notes\n") || !note.includes(typed)) {
+			fail("a digest pull must keep text that reaches the daily note while it runs");
+		}
+		if (!note.includes(`Reflection before ${typed}`) || note.split("## SolScribe Digest").length !== 2) {
+			fail("repeated pulls must replace the one digest section");
+		}
+	}
+	if (!(app.vault.files.get(path) ?? "").includes("typed during the first pull")) fail("the second pull must keep earlier text");
+	pass("a digest in the daily note keeps text typed while it is pulled, and stays one section");
+}
+
+function checkAddressCharacters(): void {
+	for (const char of ["\u0000", "\u0007", "\u001f", "\u007f", "\t", "\n", " ", "\\", "?", "#"]) {
+		let rejected = false;
+		try { parseEndpoint(`https://solscribe${char}.example.invalid`); } catch { rejected = true; }
+		if (!rejected) fail(`a server address with character ${char.charCodeAt(0)} must be rejected`);
+	}
+	if (parseEndpoint("https://bücher.example.invalid").origin !== "https://xn--bcher-kva.example.invalid") fail("an international server name must work");
+	pass("server addresses with control or separator characters are rejected");
+}
+
 async function checkSecureConnections(): Promise<void> {
 	const requests: RequestUrlParam[] = [];
 	const plugin = new SolScribePlugin(new App(), { id: "solscribe" });
@@ -575,6 +610,8 @@ async function checkConnectionChangeDuringImport(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+	checkAddressCharacters();
+	await checkDailyNoteDigest();
 	await checkSecureConnections();
 	await checkConnectionChangeDuringImport();
 	await checkImportNameCollisions();

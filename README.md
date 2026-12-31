@@ -7,11 +7,14 @@ SolScribe is a self-hosted transcription server (Go + WhisperX). This plugin tal
 ## Requirements
 
 - A running SolScribe server (v1.7+) reachable from the machine running Obsidian
+- An address for that server that your device trusts, or plain HTTP that you allow (see [Which address to use](#which-address-to-use))
 - A SolScribe API key (web app → Settings → API Keys); read scope is enough
+
+**Cost:** the plugin is free. The self-hosted SolScribe server is free for personal, non-commercial use; commercial use of the server needs a one-time $49 license. See [solscribe.ai/install](https://www.solscribe.ai/install).
 
 ## Install
 
-Not yet in the community plugin directory. Until then:
+If SolScribe is listed under Settings → Community plugins → Browse, install it there. To install it by hand:
 
 1. Download `main.js` and `manifest.json` from the [latest release](https://github.com/maverick0628/solscribe-obsidian/releases/latest), or build from source (below).
 2. Copy both files into `<your-vault>/.obsidian/plugins/solscribe/`.
@@ -21,9 +24,18 @@ Not yet in the community plugin directory. Until then:
 
 In the plugin settings, enter your SolScribe server address and read-scope API key, select **Save**, then use **Test** to confirm the connection. A new address without a scheme defaults to HTTPS (e.g. https://solscribe.local:8443).
 
+### Which address to use
+
+A new SolScribe server answers at `https://<server>:8443` with a certificate it makes for itself. A browser lets you accept that certificate; this plugin does not, and iPhones and iPads cannot be set to trust it. Port 8080 only redirects to 8443. So a new server needs one of these first:
+
+- **HTTPS with a certificate your devices trust (recommended).** Put a reverse proxy with a real certificate in front of the server, or give the server your own certificate files with `TLS_CERT_PATH` and `TLS_KEY_PATH`. Then enter the `https://` address that the certificate names.
+- **HTTP on a trusted network or VPN.** Start the server with `TLS_ENABLED=false`, enter `http://<server>:8080` and allow HTTP for it as described below.
+
+### HTTP, upgrades and network use
+
 **Self-hosted HTTP is supported.** For a server that only provides HTTP, enter its explicit http:// address, save it, and enable **Allow HTTP for [server origin]**. HTTP is unencrypted: anyone on the network path can read the key or transcripts and alter the responses. Use it only on a trusted LAN or VPN; HTTPS is recommended. Consent applies to the exact scheme, hostname and port, is cleared on an origin change, and can sync with the plugin's settings. Never use the same unencrypted server address on an untrusted network. Use the final server URL; Obsidian manages redirects and the plugin cannot guarantee that a redirected request will not carry the key to its destination. Avoid redirects, especially to a different host or to HTTP.
 
-**Upgrading from 0.2.1:** existing explicit HTTP addresses keep working and display the HTTP warning. Older saved addresses without a scheme meant HTTP; they retain that address and pause until you approve its HTTP origin in settings. Saved credentials, sync watermark, pending imports and imported notes are preserved. HTTPS certificate verification is required. If you previously enabled the desktop self-signed certificate bypass, configure a certificate that your device and Obsidian trust, with a hostname matching the server URL, then test the connection. The bypass is retired; the setting displays a warning until a verified HTTPS test succeeds. Mobile support for private CAs or cleartext requests depends on the device and Obsidian's network policy.
+**Upgrading from 0.2.1:** existing explicit HTTP addresses keep working and display the HTTP warning. Older saved addresses without a scheme meant HTTP; they retain that address and pause until you approve its HTTP origin in settings. Saved credentials, sync watermark, pending imports and imported notes are preserved. HTTPS certificate verification is required. If you previously enabled the desktop self-signed certificate bypass, the server's self-made certificate no longer works: pick one of the two options above, then test the connection. The bypass is retired; the setting displays a warning until a verified HTTPS test succeeds. Mobile support for private CAs or cleartext requests depends on the device and Obsidian's network policy.
 
 **Network use:** the plugin contacts the SolScribe server URL you configure to authenticate and retrieve transcripts, reports and digests; auto-sync and digest polling are opt-in. Imported notes are written through Obsidian's Vault API.
 
@@ -75,7 +87,9 @@ If the server's LLM backend is down, `scripts/harness-nollm.ts` covers every wri
 
 `test-vault/` (gitignored) is a ready-made vault for manual testing — open it in Obsidian and the plugin is already installed.
 
-Releases follow the community-plugin convention: `main.js`, `manifest.json` and `versions.json` at the release root, built by the tag-triggered workflow in `.github/workflows/release.yml`.
+Pull requests also run Obsidian's own [ESLint rules](https://github.com/obsidianmd/eslint-plugin) on the source, the checks its community directory uses.
+
+Releases follow the community-plugin convention: `main.js`, `manifest.json` and `versions.json` at the release root, built by the tag-triggered workflow in `.github/workflows/release.yml`. The workflow signs a build attestation for `main.js` and `manifest.json`, so anyone can check that they were built from this repository.
 
 ## License
 
