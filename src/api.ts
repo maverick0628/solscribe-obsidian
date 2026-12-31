@@ -19,12 +19,16 @@ export interface ServerEndpoint {
 	insecure: boolean;
 }
 
+function hasControlCharacter(text: string): boolean {
+	return [...text].some((char) => char < " " || char === "\u007f");
+}
+
 /** New input defaults to HTTPS; legacy migration explicitly chooses HTTP. */
 export function parseEndpoint(input: string, defaultScheme: "https" | "http" = "https"): ServerEndpoint {
 	const raw = input.trim();
 	if (!raw) throw new Error("SolScribe server URL is not configured.");
 	const invalid = "Enter a valid HTTP or HTTPS server URL without credentials, query, or fragment.";
-	if (/[\s\u0000-\u001f\u007f\\?#]/.test(raw) || raw.startsWith("/") ||
+	if (/[\s\\?#]/.test(raw) || hasControlCharacter(raw) || raw.startsWith("/") ||
 		(/^https?:/i.test(raw) && !/^https?:\/\//i.test(raw))) throw new Error(invalid);
 	const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : defaultScheme + "://" + raw;
 	if (!/^https?:\/\/[^/]/i.test(candidate) || /^https?:\/\/[^/]*@/i.test(candidate)) throw new Error(invalid);
@@ -66,7 +70,7 @@ export class SolScribeClient {
 		} catch (error) {
 			const detail = error instanceof Error ? error.message : String(error);
 			if (/ERR_(?:TLS_)?CERT_|CERT_(?:HAS_EXPIRED|AUTHORITY_INVALID|COMMON_NAME_INVALID)|SELF_SIGNED_CERT|self.signed certificate|certificate has expired|certificate is not yet valid|hostname\/IP does not match certificate|unable to verify (?:the )?(?:first|leaf) certificate|unable to get local issuer certificate/i.test(detail)) {
-				throw new Error("TLS certificate verification failed. Configure a certificate your device trusts, with a hostname matching the server URL, then test again.");
+				throw new Error("TLS certificate verification failed. Configure a certificate your device trusts, with a hostname matching the server URL, then test again. The certificate a SolScribe server makes for itself is not trusted; the plugin's README lists the ways to connect.");
 			}
 			if (/ERR_SSL_PROTOCOL_ERROR|wrong version number|EPROTO/i.test(detail) && url.startsWith("https://")) {
 				throw new Error("The server did not answer with HTTPS. If it only supports HTTP, enter http:// explicitly and allow HTTP in SolScribe settings.");

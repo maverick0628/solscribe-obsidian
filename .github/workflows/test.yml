@@ -25,3 +25,25 @@ jobs:
       - run: npm run typecheck
       - run: npm run harness -- --synthetic
       - run: npm run harness:tls
+      - name: Keep the built plugin for testing in Obsidian
+        uses: actions/upload-artifact@v7
+        with:
+          name: solscribe
+          path: |
+            main.js
+            manifest.json
+
+  # The checks Obsidian's directory runs on the source. The tools are installed
+  # here only, so the plugin's own dependencies stay small.
+  directory-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save eslint@9.39.5 eslint-plugin-obsidianmd@0.6.0 typescript-eslint@8
+      - run: npx eslint .

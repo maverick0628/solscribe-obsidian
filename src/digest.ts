@@ -168,16 +168,16 @@ export async function writeDigestNote(
 		if (daily !== null) {
 			const body = renderDigestBody(app, digest, options.categoryFilter);
 			const section = `${SECTION_START}\n## SolScribe Digest\n\n${body}\n${SECTION_END}`;
-			const content = await app.vault.read(daily);
-			const start = content.indexOf(SECTION_START);
-			const end = content.indexOf(SECTION_END);
-			const updated =
-				start !== -1 && end !== -1 && end > start
+			// Atomic: text typed or synced into the note meanwhile is never lost.
+			await app.vault.process(daily, (content) => {
+				const start = content.indexOf(SECTION_START);
+				const end = content.indexOf(SECTION_END);
+				return start !== -1 && end !== -1 && end > start
 					? content.slice(0, start) +
-						section +
-						content.slice(end + SECTION_END.length)
+							section +
+							content.slice(end + SECTION_END.length)
 					: `${content.replace(/\n+$/, "")}\n\n${section}\n`;
-			await app.vault.modify(daily, updated);
+			});
 			return { file: daily, mode: "daily-note" };
 		}
 	}
